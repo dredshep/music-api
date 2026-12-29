@@ -15,6 +15,7 @@ import { normalizeForComparison } from "../domain/normalization";
 import { getDb } from "../db/database";
 import {
   addFeedback,
+  deleteFeedback,
   createGeneration,
   createStation,
   DEFAULT_RADIO_SETTINGS,
@@ -831,6 +832,16 @@ export function recordRadioFeedback(input: {
   action: RadioFeedbackAction;
   strength?: number;
 }) { return addFeedback(input); }
+
+export const removeRadioFeedback = deleteFeedback;
+
+/** Lets an artist back on every station. */
+export function unbanRadioArtist(artist: string): number {
+  const key = radioArtistCooldownKey(artist);
+  const rows = listFeedback().filter((row) => row.action === "ban_artist_global" && radioArtistCooldownKey(row.entity_key) === key);
+  rows.forEach((row) => deleteFeedback(row.id));
+  return rows.length;
+}
 
 export function pinGenerationTrack(generationId: string, trackId: string, pinned: boolean) {
   snapshotGeneration(generationId, pinned ? "pin" : "unpin");

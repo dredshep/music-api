@@ -35,6 +35,26 @@ afterEach(() => { globalThis.fetch = realFetch; });
 
 const A = "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11";
 
+describe("finding a release in the catalogue", () => {
+  test("asks in plain words when the exact search knows nothing, and prefers the album itself", async () => {
+    const row = (id: number, title: string, record_type = "album", name = "Björk") => ({ id, title, record_type, artist: { id: 1, name } });
+    answer([
+      ["album%3A%22", { data: [] }],
+      ["/search/album", { data: [row(1, "Vespertine (Live)"), row(2, "Vespertine", "single"), row(3, "Vespertine"), row(4, "Vespertine", "album", "Somebody Else")] }],
+      ["/album/3", { ...row(3, "Vespertine"), tracks: { data: [] } }],
+    ]);
+    expect((await graph.findCatalogAlbum("Björk", "Vespertine"))?.id).toBe("3");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("remembers that there is nothing", async () => {
+    answer([["/search", { data: [] }]]);
+    expect(await graph.findCatalogTrack("Nobody", "Nothing")).toBeNull();
+    expect(await graph.findCatalogTrack("Nobody", "Nothing")).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+});
+
 describe("music graph", () => {
   test("similar artists are ordered, scaled, and exclude the artist", async () => {
     answer([["similar-artists", [

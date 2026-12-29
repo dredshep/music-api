@@ -189,14 +189,15 @@ const inflight = new Map<string, Promise<unknown>>();
 /** Remember an answer, and let simultaneous questions share one request. */
 async function remember<T>(key: string, ttlMs: number, load: () => Promise<T>, isEmpty?: (value: T) => boolean): Promise<T> {
   const cacheKey = `graph:v1:${key}`;
-  const cached = getCache<T>(cacheKey);
-  if (cached !== null) return cached;
+  const cached = getCache<T | { nothing: true }>(cacheKey);
+  // A plain null would read as "not asked yet", and be asked again every time.
+  if (cached !== null) return typeof cached === "object" && "nothing" in (cached as object) ? null as T : cached as T;
   const running = inflight.get(cacheKey) as Promise<T> | undefined;
   if (running) return running;
   const promise = load()
     .then((value) => {
       // "Nothing found" is worth asking again soon.
-      setCache(cacheKey, value, isEmpty?.(value) ? Math.min(ttlMs, 2 * DAY) : ttlMs);
+      setCache(cacheKey, value === null ? { nothing: true } : value, isEmpty?.(value) ? Math.min(ttlMs, 2 * DAY) : ttlMs);
       return value;
     })
     .finally(() => inflight.delete(cacheKey));
@@ -784,17 +785,36 @@ export async function findCatalogArtist(name: string): Promise<CatalogArtist | n
   }, (value) => value === null);
 }
 
+/**
+ * Deezer's exact search (artist:"…" album:"…") knows nothing of some artists, Björk and Portishead
+ * among them. The plain search does, so it gets the second try.
+ */
+async function lookUp<T, R>(where: "/search" | "/search/album", artist: string, kind: "album" | "track", title: string, choose: (rows: T[]) => R | null): Promise<R | null> {
+  const [who, what] = [artist, title].map((text) => text.replace(/"/g, " ").trim());
+  for (const q of [`artist:"${who}" ${kind}:"${what}"`, `${who} ${what}`]) {
+    const data = await askDeezer<{ data?: T[] }>(`${where}?q=${encodeURIComponent(q)}&limit=25`);
+    const found = choose(data.data ?? []);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** One release with its songs, by artist and name. */
 export async function findCatalogAlbum(artist: string, title: string): Promise<(CatalogAlbum & { tracks: CatalogTrack[] }) | null> {
   const wantedArtist = nameKey(primaryArtist(artist));
   const wantedTitle = nameKey(parseTitle(title).core);
   if (!wantedArtist || !wantedTitle) return null;
-  const id = await remember(`dz-find-album:${wantedArtist}|${wantedTitle}`, 30 * DAY, async () => {
-    const q = `artist:"${primaryArtist(artist).replace(/"/g, " ")}" album:"${parseTitle(title).core.replace(/"/g, " ")}"`;
-    const data = await askDeezer<{ data?: DzAlbum[] }>(`/search/album?q=${encodeURIComponent(q)}&limit=15`);
-    const rows = (data.data ?? []).filter((row) => nameKey(row.artist?.name ?? "") === wantedArtist && nameKey(parseTitle(row.title).core) === wantedTitle);
-    return rows[0] ? String(rows[0].id) : null;
-  }, (value) => value === null);
+  const tags = parseTitle(title).tags;
+  const id = await remember(`dz-find-album2:${wantedArtist}|${nameKey(title)}`, 30 * DAY, () => lookUp<DzAlbum, string>("/search/album", primaryArtist(artist), "album", parseTitle(title).core, (all) => {
+    const rows = all.filter((row) => nameKey(row.artist?.name ?? "") === wantedArtist && nameKey(parseTitle(row.title).core) === wantedTitle);
+    // The album itself before its live version, and before a single of the same name.
+    const off = (row: DzAlbum) => {
+      const own = parseTitle(row.title).tags;
+      return [...own].filter((tag) => !tags.has(tag)).length * 4 + [...tags].filter((tag) => !own.has(tag)).length * 4 + (nameKey(row.title) === nameKey(title) ? 0 : 1) + (row.record_type === "single" ? 2 : 0);
+    };
+    const best = rows.sort((a, b) => off(a) - off(b))[0];
+    return best ? String(best.id) : null;
+  }), (value) => value === null);
   return id ? catalogAlbum(id) : null;
 }
 
@@ -802,10 +822,8 @@ export async function findCatalogAlbum(artist: string, title: string): Promise<(
 export async function findCatalogTrack(artist: string, title: string, durationMs?: number): Promise<CatalogTrack | null> {
   const wantedTitle = parseTitle(title);
   const wantedArtist = nameKey(primaryArtist(artist));
-  return remember(`dz-find-track:${wantedArtist}|${nameKey(title)}|${durationMs ? Math.round(durationMs / 4000) : ""}`, 60 * DAY, async () => {
-    const q = `artist:"${primaryArtist(artist).replace(/"/g, " ")}" track:"${wantedTitle.core.replace(/"/g, " ")}"`;
-    const data = await askDeezer<{ data?: DzTrack[] }>(`/search?q=${encodeURIComponent(q)}&limit=25`);
-    const rows = (data.data ?? []).filter((row) => {
+  return remember(`dz-find-track:${wantedArtist}|${nameKey(title)}|${durationMs ? Math.round(durationMs / 4000) : ""}`, 60 * DAY, () => lookUp<DzTrack, CatalogTrack>("/search", primaryArtist(artist), "track", wantedTitle.core, (all) => {
+    const rows = all.filter((row) => {
       if (nameKey(parseTitle(row.title).core) !== nameKey(wantedTitle.core)) return false;
       if (!nameKey(row.artist.name).includes(wantedArtist) && !wantedArtist.includes(nameKey(row.artist.name))) return false;
       const tags = parseTitle(row.title).tags;
@@ -813,7 +831,7 @@ export async function findCatalogTrack(artist: string, title: string, durationMs
     });
     if (durationMs) rows.sort((a, b) => Math.abs(a.duration * 1000 - durationMs) - Math.abs(b.duration * 1000 - durationMs));
     return rows[0] ? toTrack(rows[0]) : null;
-  }, (value) => value === null);
+  }), (value) => value === null);
 }
 
 export async function ping(): Promise<boolean> {

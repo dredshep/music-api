@@ -92,6 +92,20 @@ export function getAcquisitionSnapshot(id: string) {
   return acquisition ? acquisitionSnapshot(acquisition) : null;
 }
 
+/** The person stopped this download: do not go looking for another source. */
+export function stopAcquisitionOfJob(jobId: string): void {
+  const acquisition = getAcquisitionByJobId(jobId);
+  if (!acquisition || acquisition.status === "completed" || acquisition.status === "failed") return;
+  finishAttempt(jobId, "cancelled", null);
+  updateAcquisitionStatus(acquisition.id, "failed", { error: "cancelled" });
+}
+
+/** What a download is part of: which source this is, and whether there are more to try. */
+export function acquisitionOfJob(jobId: string) {
+  const row = getAcquisitionByJobId(jobId);
+  return row && { id: row.id, status: row.status, current: row.current_job_id === jobId, attempt: row.source_attempts, max_attempts: row.max_source_attempts, error: row.last_error };
+}
+
 /**
  * Tell the generic same-source retrier whether this job is still the active
  * attempt of an acquisition and worth retrying. Old attempts and systemic

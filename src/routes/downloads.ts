@@ -10,6 +10,7 @@ import {
 } from "../db/repositories/candidates";
 import { getSearch } from "../db/repositories/searches";
 import { parseMatch } from "../domain/candidate-judging";
+import { acquisitionOfJob, stopAcquisitionOfJob } from "../services/acquisition-service";
 import {
   createJob,
   getJob,
@@ -264,6 +265,9 @@ downloadRoutes.get("/downloads", async (c) => {
         failed: stats.failed,
       },
       progress: Math.round(progress * 100) / 100,
+      release_type: job.release_type ?? undefined,
+      format: job.selected_format ?? undefined,
+      acquisition: acquisitionOfJob(job.id) ?? undefined,
       created_at: job.created_at,
       updated_at: job.updated_at,
     };
@@ -421,6 +425,7 @@ async function handleCancel(
   }
 
   updateJobStatus(job.id, "cancelled");
+  stopAcquisitionOfJob(job.id);
 
   return c.json({
     job_id: job.id,

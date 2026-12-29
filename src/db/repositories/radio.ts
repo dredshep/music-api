@@ -325,6 +325,10 @@ export function addFeedback(input: { scope: "station" | "global"; stationId?: st
   return row;
 }
 
+export function deleteFeedback(id: string): boolean {
+  return getDb().query("DELETE FROM radio_feedback WHERE id=?").run(id).changes > 0;
+}
+
 export function listFeedback(stationId?: string): RadioFeedbackRow[] {
   if (stationId) {
     return getDb().query<RadioFeedbackRow, [string]>("SELECT * FROM radio_feedback WHERE scope='global' OR station_id=? ORDER BY created_at").all(stationId);
