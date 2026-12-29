@@ -1,4 +1,4 @@
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import { normalizeForComparison } from "../domain/normalization";
 
 export interface LastFmTasteWeight {
@@ -6,9 +6,9 @@ export interface LastFmTasteWeight {
   historical: number;
 }
 
-type TopTracksFetcher = typeof lastfm.getUserTopTracks;
+type TopTracksFetcher = typeof musicGraph.getUserTopTracks;
 
-const WINDOWS: Array<{ period: lastfm.LastFmPeriod; weight: number; limit: number }> = [
+const WINDOWS: Array<{ period: musicGraph.Period; weight: number; limit: number }> = [
   { period: "1month", weight: 1.0, limit: 180 },
   { period: "3month", weight: 0.9, limit: 220 },
   { period: "6month", weight: 0.78, limit: 250 },
@@ -27,7 +27,7 @@ function key(artist: string, title: string) {
  * more without deleting older listening history.
  */
 export async function buildLastFmTasteMap(
-  fetchTopTracks: TopTracksFetcher = lastfm.getUserTopTracks,
+  fetchTopTracks: TopTracksFetcher = musicGraph.getUserTopTracks,
 ): Promise<Map<string, LastFmTasteWeight>> {
   const map = new Map<string, LastFmTasteWeight>();
 

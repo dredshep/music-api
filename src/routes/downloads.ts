@@ -6,7 +6,10 @@ import * as slskd from "../services/slskd";
 import {
   getCandidate,
   isCandidateExpired,
+  type CandidateRecord,
 } from "../db/repositories/candidates";
+import { getSearch } from "../db/repositories/searches";
+import { parseMatch } from "../domain/candidate-judging";
 import {
   createJob,
   getJob,
@@ -39,6 +42,13 @@ import {
 import type { FileKind, FileStatus } from "../types/api";
 
 export const downloadRoutes = new Hono();
+
+/** The file the search picked, when this download is for the song it looked for. */
+function chosenFileFor(candidate: CandidateRecord, trackTitle: string): string | null {
+  const search = getSearch(candidate.search_id);
+  if (search?.release_type !== "track" || search.title !== trackTitle) return null;
+  return parseMatch(candidate.raw_json)?.file ?? null;
+}
 
 const enqueueSchema = z.object({
   candidate_id: z.string().min(1).max(100),
@@ -107,7 +117,7 @@ downloadRoutes.post("/downloads", async (c) => {
   }
 
   const filesToDownload = matched_only && track_title
-    ? selectMatchedTrackFiles(storedFiles, track_title)
+    ? selectMatchedTrackFiles(storedFiles, track_title, chosenFileFor(candidate, track_title))
     : selectDownloadFiles(storedFiles);
 
   if (filesToDownload.length === 0) {

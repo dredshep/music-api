@@ -22,14 +22,21 @@ import {
   groupByDirectory,
   computeStats,
   buildDisplayRelease,
-  classifyFile,
-  getFilename,
+  toCandidateFile,
   type RawCandidate,
   type CandidateFile,
 } from "../domain/candidates";
 import { detectFlags } from "../domain/flags";
-import { scoreCandidate } from "../domain/scoring";
 import { matchLibraryAlbums } from "../domain/matching";
+import {
+  compareJudged,
+  countSure,
+  judgeCandidate,
+  judgeCandidates,
+  parseMatch,
+  type Wanted,
+} from "../domain/candidate-judging";
+import { getNavidromeMatchIndex, getOrBuildLibrarySnapshot } from "../services/library-snapshot";
 import * as navidrome from "../services/navidrome";
 import { searchSemaphore } from "../middleware/semaphore";
 import { getOrCreateSemanticSearch } from "../services/search-service";
@@ -38,9 +45,24 @@ export const searchRoutes = new Hono();
 
 const formatEnum = z.enum(["FLAC", "MP3", "AAC", "OGG", "OPUS", "WAV", "ALAC", "WMA", "APE"]);
 
+/**
+ * What is already known about the music. Everything is optional, but length
+ * is what tells an album version from a live take or a radio edit.
+ */
+const wantedFields = {
+  album: z.string().max(500).optional(),
+  duration_ms: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
+  track_count: z.number().int().positive().max(500).optional(),
+  tracks: z
+    .array(z.object({ title: z.string().min(1).max(500), duration_ms: z.number().int().positive().optional() }))
+    .max(200)
+    .optional(),
+};
+
 // --- POST /search: start a new search ---
 
 const searchSchema = z.object({
+  ...wantedFields,
   artist: z.string().min(1).max(500),
   title: z.string().min(1).max(500),
   release_type: z
@@ -69,6 +91,7 @@ searchRoutes.post("/search", async (c) => {
     const { artist, title, release_type, preferred_formats, prefer_lrc, max_candidates, force_new } =
       parsed.data;
     const config = getConfig();
+    const wanted = wantedFrom(parsed.data);
 
     log("info", "soulseek_search_initiated", {
       artist,
@@ -84,6 +107,7 @@ searchRoutes.post("/search", async (c) => {
       preferLrc: prefer_lrc,
       maxCandidates: max_candidates,
       forceNew: force_new,
+      wanted,
     });
 
     const { searchRecord, slskdSearchIds } = semantic;
@@ -119,8 +143,9 @@ searchRoutes.post("/search", async (c) => {
       ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 15000 })
       : () => slskd.collectSearchResults(slskdSearchIds, {
           minMs: config.SEARCH_COLLECTION_MS,
-          maxMs: prefer_lrc ? 45000 : 30000,
+          maxMs: collectionLimit(wanted, prefer_lrc),
           preferLrc: prefer_lrc,
+          enough: enoughFor(wanted),
         });
 
     const { responses, diagnostics } = await collectFn();
@@ -128,10 +153,7 @@ searchRoutes.post("/search", async (c) => {
     const result = await processResponses({
       responses,
       searchRecord,
-      artist,
-      title,
-      releaseType: release_type,
-      preferredFormats: preferred_formats,
+      wanted,
       preferLrc: prefer_lrc,
       maxCandidates: max_candidates,
     });
@@ -218,10 +240,7 @@ searchRoutes.get("/searches/:search_id", async (c) => {
     await processResponses({
       responses: collection.responses,
       searchRecord: search,
-      artist: search.artist,
-      title: search.title,
-      releaseType: search.release_type ?? opts.releaseType,
-      preferredFormats: opts.preferredFormats,
+      wanted: opts.wanted,
       preferLrc: opts.preferLrc,
       maxCandidates: opts.maxCandidates,
     });
@@ -244,10 +263,7 @@ searchRoutes.get("/searches/:search_id", async (c) => {
       await processResponses({
         responses: collection.responses,
         searchRecord: search,
-        artist: search.artist,
-        title: search.title,
-        releaseType: search.release_type ?? opts.releaseType,
-        preferredFormats: opts.preferredFormats,
+        wanted: opts.wanted,
         preferLrc: opts.preferLrc,
         maxCandidates: opts.maxCandidates,
       });
@@ -302,6 +318,7 @@ searchRoutes.get("/searches/:search_id", async (c) => {
 // --- POST /acquire/preview: check library, then search ---
 
 const acquirePreviewSchema = z.object({
+  ...wantedFields,
   artist: z.string().min(1),
   title: z.string().min(1),
   release_type: z
@@ -324,13 +341,22 @@ searchRoutes.post("/acquire/preview", async (c) => {
 
   const { artist, title, release_type } = parsed.data;
   const config = getConfig();
+  const wanted = wantedFrom(parsed.data);
+
+  // One song: look for the song itself. Its title may also be an album's.
+  if (release_type === "track") {
+    const owned = await findOwnedTrack(wanted);
+    if (owned) return c.json({ status: "matched", library_match: owned, candidates: [] });
+  }
 
   // Check library first
   const query = `${artist} ${title}`;
-  const results = await navidrome.search3(query, { albumCount: 20, songCount: 0 });
+  const results = release_type === "track"
+    ? { albums: [] }
+    : await navidrome.search3(query, { albumCount: 20, songCount: 0 });
   const matchResult = matchLibraryAlbums(artist, title, results.albums);
 
-  if (matchResult.matched && matchResult.confidence >= 0.9) {
+  if (release_type !== "track" && matchResult.matched && matchResult.confidence >= 0.9) {
     const topMatch = matchResult.matches[0];
     return c.json({
       status: "matched",
@@ -354,6 +380,7 @@ searchRoutes.post("/acquire/preview", async (c) => {
     preferredFormats,
     preferLrc: true,
     maxCandidates: config.DEFAULT_MAX_CANDIDATES,
+    wanted,
   });
 
   const { searchRecord, slskdSearchIds } = semantic;
@@ -383,8 +410,9 @@ searchRoutes.post("/acquire/preview", async (c) => {
     ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 15000 })
     : () => slskd.collectSearchResults(slskdSearchIds, {
         minMs: config.SEARCH_COLLECTION_MS,
-        maxMs: 45000,
+        maxMs: collectionLimit(wanted, true),
         preferLrc: true,
+        enough: enoughFor(wanted),
       });
 
   const { responses, diagnostics } = await collectFn();
@@ -392,10 +420,7 @@ searchRoutes.post("/acquire/preview", async (c) => {
   const result = await processResponses({
     responses,
     searchRecord,
-    artist,
-    title,
-    releaseType: release_type,
-    preferredFormats,
+    wanted,
     preferLrc: true,
     maxCandidates: config.DEFAULT_MAX_CANDIDATES,
   });
@@ -428,33 +453,84 @@ interface ProcessResult {
   enrichmentFailures: number;
 }
 
+function wantedFrom(input: {
+  artist: string;
+  title: string;
+  release_type: string;
+  album?: string;
+  duration_ms?: number;
+  track_count?: number;
+  tracks?: Array<{ title: string; duration_ms?: number }>;
+}): Wanted {
+  return {
+    artist: input.artist,
+    title: input.title,
+    releaseType: input.release_type,
+    ...(input.album ? { album: input.album } : {}),
+    ...(input.duration_ms ? { durationMs: input.duration_ms } : {}),
+    ...(input.track_count ? { trackCount: input.track_count } : {}),
+    ...(input.tracks?.length ? { tracks: input.tracks } : {}),
+  };
+}
+
+/** Enough good answers to stop waiting for slower people. */
+function enoughFor(wanted: Wanted) {
+  const target = wanted.releaseType === "track" ? 8 : 4;
+  return (responses: slskd.SearchCollectionResult["responses"]) =>
+    countSure(groupByDirectory(responses), wanted) >= target;
+}
+
+function collectionLimit(wanted: Wanted, preferLrc: boolean): number {
+  if (wanted.releaseType === "track") return 22_000;
+  return preferLrc ? 45_000 : 30_000;
+}
+
+async function findOwnedTrack(wanted: Wanted) {
+  try {
+    const snapshot = await getOrBuildLibrarySnapshot(false);
+    const result = getNavidromeMatchIndex(snapshot).lookup({
+      artist: wanted.artist,
+      title: wanted.title,
+      album: wanted.album,
+      durationMs: wanted.durationMs,
+    });
+    if (result.status !== "matched" || !result.match) return null;
+    return { artist: result.match.artist, title: result.match.title, navidrome_id: result.match.navidromeId };
+  } catch {
+    // Without the library list the search is still useful.
+    return null;
+  }
+}
+
 async function processResponses(params: {
   responses: slskd.SearchCollectionResult["responses"];
   searchRecord: SearchRecord;
-  artist: string;
-  title: string;
-  releaseType: string;
-  preferredFormats: string[];
+  wanted: Wanted;
   preferLrc: boolean;
   maxCandidates: number;
 }): Promise<ProcessResult> {
-  const { responses, searchRecord, artist, title, releaseType, preferredFormats, preferLrc, maxCandidates } = params;
+  const { responses, searchRecord, wanted, maxCandidates } = params;
   const config = getConfig();
 
-  const rawCandidates = groupByDirectory(responses);
-  const preRanked = preRankCandidates(rawCandidates, artist, title);
+  const ranked = judgeCandidates(groupByDirectory(responses), wanted);
 
-  // Enrichment pool: 30 normally, 60 for prefer_lrc
-  const enrichmentLimit = preferLrc ? 60 : 30;
-  const topCandidates = preRanked.slice(0, enrichmentLimit);
-
-  const { enriched, failures } = await enrichCandidatesWithTimeout(topCandidates, {
+  // Asking people for their full folder listing is slow, so only the folders
+  // that could win are looked up. A single song needs it for cover and lyrics
+  // alone; a release needs it to count its tracks.
+  const lookups = wanted.releaseType === "track" ? Math.min(maxCandidates, 8) : Math.max(maxCandidates * 2, 20);
+  const promising = ranked.filter((c) => c.match.verdict !== "reject" || isIncomplete(c.match.reasons));
+  const top = promising.slice(0, lookups);
+  const { enriched, failures } = await enrichCandidatesWithTimeout(top.map((c) => c.raw), {
     timeoutMs: 10000,
     concurrency: 5,
   });
 
+  const rest = ranked.filter((c) => !top.includes(c));
+  const final = [...enriched.map((raw) => judgeCandidate(raw, wanted)), ...rest].sort(compareJudged);
+
   const candidateRecords: CandidateRecord[] = [];
-  for (const raw of enriched.slice(0, maxCandidates * 2)) {
+  for (const { raw, match, score } of final) {
+    if (candidateRecords.length >= maxCandidates) break;
     const stats = computeStats(raw.files);
     if (stats.audioFileCount === 0) continue;
 
@@ -468,41 +544,30 @@ async function processResponses(params: {
       uploadSpeed: raw.uploadSpeed,
       queueLength: raw.queueLength,
     });
+    if (match.verdict === "reject") flags.push("possible_wrong_release");
 
-    const scoring = scoreCandidate({
-      stats,
-      flags,
-      freeUploadSlots: raw.freeUploadSlots,
-      uploadSpeed: raw.uploadSpeed,
-      queueLength: raw.queueLength,
-      expectedTrackCount: undefined,
-      preferredFormats,
-      preferLrc,
-      releaseType,
-    });
-
-    const displayRelease = buildDisplayRelease(raw.directory, artist, title);
-
+    const chosen = match.file ? raw.files.find((f) => f.filename === match.file) : undefined;
     const record = upsertCandidate({
       searchId: searchRecord.id,
       peer: raw.peer,
       remoteDirectory: raw.directory,
-      displayRelease,
-      format: stats.dominantFormat,
+      displayRelease: buildDisplayRelease(raw.directory, wanted.artist, wanted.title),
+      format: chosen ? chosen.extension.replace(".", "").toUpperCase() : stats.dominantFormat,
       trackCount: stats.trackCount,
       audioFileCount: stats.audioFileCount,
       lrcCount: stats.matchingLrcCount,
       imageCount: stats.imageCount,
       sidecarCount: stats.sidecarCount,
       lrcCoverage: stats.lrcCoverage,
-      totalBytes: stats.totalBytes,
+      totalBytes: chosen ? chosen.size : stats.totalBytes,
       uploadSpeed: raw.uploadSpeed,
       freeUploadSlots: raw.freeUploadSlots,
       queueLength: raw.queueLength,
-      score: scoring.score,
-      reason: scoring.reason,
+      score,
+      reason: match.reasons.join(", "),
       flags,
       files: raw.files,
+      raw: { match },
       ttlMinutes: config.SEARCH_RESULT_TTL_MINUTES,
     });
 
@@ -510,11 +575,12 @@ async function processResponses(params: {
   }
 
   candidateRecords.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-  return {
-    candidates: candidateRecords.slice(0, maxCandidates),
-    enrichedCount: enriched.length,
-    enrichmentFailures: failures,
-  };
+  return { candidates: candidateRecords, enrichedCount: enriched.length, enrichmentFailures: failures };
+}
+
+/** The search showed only some of the folder; the full listing may complete it. */
+function isIncomplete(reasons: string[]): boolean {
+  return /^release:(incomplete_|tracks_do_not_match)/.test(reasons[0] ?? "");
 }
 
 // --- Enrichment with concurrency and timeout ---
@@ -558,6 +624,8 @@ async function enrichSingleCandidate(
   raw: RawCandidate,
   timeoutMs: number
 ): Promise<{ candidate: RawCandidate; success: boolean }> {
+  // Joined disc folders have no single folder to ask for.
+  if (raw.merged) return { candidate: raw, success: true };
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -566,10 +634,12 @@ async function enrichSingleCandidate(
       const dirInfo = await slskd.getUserDirectory(raw.peer, raw.directory);
 
       if (dirInfo?.files && dirInfo.files.length > 0) {
+        // Folder listings sometimes leave out length and bitrate that the
+        // search result had, and those decide which version a file is.
+        const known = new Map(raw.files.map((f) => [f.filename, f]));
         const enrichedFiles: CandidateFile[] = dirInfo.files.map((f) => {
-          const fname = getFilename(f.filename);
-          const { kind, extension } = classifyFile(fname);
-          return { filename: f.filename, size: f.size, kind, extension };
+          const file = toCandidateFile(f);
+          return { ...known.get(file.filename), ...file };
         });
 
         return {
@@ -589,35 +659,14 @@ async function enrichSingleCandidate(
 
 // --- Helpers ---
 
-function preRankCandidates(
-  candidates: RawCandidate[],
-  artist: string,
-  title: string
-): RawCandidate[] {
-  return candidates
-    .map((c) => {
-      const audioCount = c.files.filter((f) => f.kind === "audio").length;
-      const dirLower = c.directory.toLowerCase();
-      const hasArtist = dirLower.includes(artist.toLowerCase());
-      const hasTitle = dirLower.includes(title.toLowerCase());
-
-      let preScore = audioCount * 10;
-      if (hasArtist) preScore += 20;
-      if (hasTitle) preScore += 20;
-      if (c.freeUploadSlots) preScore += 10;
-
-      return { candidate: c, preScore };
-    })
-    .sort((a, b) => b.preScore - a.preScore)
-    .map((x) => x.candidate);
-}
-
 function parseSearchOptions(search: SearchRecord): {
   preferredFormats: string[];
   preferLrc: boolean;
   maxCandidates: number;
   releaseType: string;
+  wanted: Wanted;
 } {
+  const bare: Wanted = { artist: search.artist, title: search.title, releaseType: search.release_type ?? "album" };
   if (search.search_options_json) {
     try {
       const opts = JSON.parse(search.search_options_json);
@@ -626,6 +675,7 @@ function parseSearchOptions(search: SearchRecord): {
         preferLrc: opts.prefer_lrc ?? true,
         maxCandidates: opts.max_candidates ?? 10,
         releaseType: opts.release_type ?? search.release_type ?? "album",
+        wanted: opts.wanted ?? bare,
       };
     } catch {
       // fall through
@@ -639,6 +689,7 @@ function parseSearchOptions(search: SearchRecord): {
     preferLrc: search.prefer_lrc === 1,
     maxCandidates: search.max_candidates ?? 10,
     releaseType: search.release_type ?? "album",
+    wanted: bare,
   };
 }
 
@@ -661,6 +712,7 @@ function serializeCandidate(r: CandidateRecord) {
     score: r.score,
     flags: r.flags_json ? JSON.parse(r.flags_json) : [],
     reason: r.reason,
+    match: parseMatch(r.raw_json),
   };
 }
 

@@ -1,5 +1,5 @@
 import { getDb } from "../db/database";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 
 export interface RadioFeedbackExpansionCandidate {
   artist: string;
@@ -22,19 +22,19 @@ interface TrackIdentityRow {
   title: string;
 }
 
-type SimilarTrackProvider = typeof lastfm.getSimilarTracks;
+type SimilarTrackProvider = typeof musicGraph.getSimilarTracks;
 
 /**
  * Explicit More Like feedback is a taste direction, not merely a request to
  * replay the exact same recording. Resolve the rated track from saved Radio
- * history, then ask Last.fm for its neighbourhood. Calls are intentionally
+ * history, then ask MusicBrainz for its neighbourhood. Calls are intentionally
  * bounded so old feedback cannot create an unbounded provider fan-out.
  */
 export async function expandPositiveRadioFeedback(
   stationId: string,
   limitFeedbackItems = 8,
   similarPerItem = 24,
-  getSimilarTracks: SimilarTrackProvider = lastfm.getSimilarTracks,
+  getSimilarTracks: SimilarTrackProvider = musicGraph.getSimilarTracks,
 ): Promise<{ candidates: RadioFeedbackExpansionCandidate[]; errors: string[] }> {
   const db = getDb();
   const feedback = db.query<FeedbackRow, [string, number]>(`SELECT entity_key,strength,station_id

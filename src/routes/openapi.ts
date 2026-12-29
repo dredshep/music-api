@@ -1184,7 +1184,7 @@ const spec = {
       post: {
         operationId: "generateRecommendations",
         summary: "Generate fresh recommendations",
-        description: "Runs the full recommendation pipeline: fetches seeds from Last.fm, generates candidates from similar artists / ListenBrainz / new releases, canonicalizes via MusicBrainz, filters matched, scores, and persists. Returns generation summary.",
+        description: "Runs the full recommendation pipeline: fetches seeds from ListenBrainz, generates candidates from similar artists / ListenBrainz / new releases, canonicalizes via MusicBrainz, filters matched, scores, and persists. Returns generation summary.",
         requestBody: {
           content: {
             "application/json": {

@@ -1,6 +1,6 @@
 import { getConfig } from "../config";
 import { log } from "../middleware/logging";
-import * as lastfm from "../services/lastfm";
+import * as musicGraph from "../services/music-graph";
 import * as listenbrainz from "../services/listenbrainz";
 import * as navidrome from "../services/navidrome";
 import {
@@ -21,7 +21,7 @@ import {
   type NavidromeMatchStatus,
 } from "../db/repositories/recommendations";
 import { normalizeForComparison } from "./normalization";
-import type { LastFmPeriod } from "../services/lastfm";
+import type { Period } from "../services/music-graph";
 
 // --- Seed types ---
 
@@ -29,7 +29,7 @@ export interface Seed {
   name: string;
   mbid: string;
   affinity: number;
-  windows: Partial<Record<LastFmPeriod, number>>;
+  windows: Partial<Record<Period, number>>;
 }
 
 // --- Observation (pre-canonicalization) ---
@@ -109,7 +109,7 @@ export async function runGeneration(options: GenerateOptions = {}): Promise<Gene
   const errors: Array<{ source: string; error: string }> = [];
 
   try {
-    // 1. Build seeds from Last.fm top artists
+    // 1. Build seeds from the most-played artists
     const seeds = await buildSeeds();
     updateGeneration(generation.id, { seed_count: seeds.length });
 
@@ -294,7 +294,7 @@ export async function runGeneration(options: GenerateOptions = {}): Promise<Gene
 
 // --- Step 1: Build seeds ---
 
-const WINDOW_WEIGHTS: Record<LastFmPeriod, number> = {
+const WINDOW_WEIGHTS: Record<Period, number> = {
   "7day": 0.25,
   "1month": 0.30,
   "3month": 0,
@@ -303,7 +303,21 @@ const WINDOW_WEIGHTS: Record<LastFmPeriod, number> = {
   "overall": 0.20,
 };
 
-const SEED_WINDOWS: LastFmPeriod[] = ["7day", "1month", "6month", "overall"];
+const SEED_WINDOWS: Period[] = ["7day", "1month", "6month", "overall"];
+
+async function libraryArtists(limit: number): Promise<string[]> {
+  try {
+    const albums = await navidrome.getAllAlbums();
+    const songs = new Map<string, number>();
+    for (const album of albums) {
+      if (!album.artist || /^(various artists|unknown artist|\[unknown)/i.test(album.artist)) continue;
+      songs.set(album.artist, (songs.get(album.artist) ?? 0) + (album.songCount || 1));
+    }
+    return [...songs].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([name]) => name);
+  } catch {
+    return [];
+  }
+}
 
 export async function buildSeeds(): Promise<Seed[]> {
   const config = getConfig();
@@ -313,7 +327,7 @@ export async function buildSeeds(): Promise<Seed[]> {
   const seedMap = new Map<string, Seed>();
 
   for (const period of SEED_WINDOWS) {
-    const artists = await lastfm.getTopArtists(period, perWindow);
+    const artists = await musicGraph.getTopArtists(period, perWindow).catch(() => []);
 
     for (const artist of artists) {
       const key = artist.mbid || normalizeForComparison(artist.name);
@@ -338,6 +352,19 @@ export async function buildSeeds(): Promise<Seed[]> {
     }
   }
 
+  // Listening statistics take a while to build up. Until then, the artists
+  // with the most songs in the library say what the listener likes.
+  if (seedMap.size === 0) {
+    for (const [index, artist] of (await libraryArtists(maxSeeds)).entries()) {
+      seedMap.set(normalizeForComparison(artist), {
+        name: artist,
+        mbid: "",
+        affinity: 1 - index / (maxSeeds * 1.5),
+        windows: {},
+      });
+    }
+  }
+
   const seeds = Array.from(seedMap.values());
   seeds.sort((a, b) => b.affinity - a.affinity);
 
@@ -349,7 +376,7 @@ export async function buildSeeds(): Promise<Seed[]> {
   return seeds.slice(0, maxSeeds);
 }
 
-// --- Step 2a: Last.fm similar artists ---
+// --- Step 2a: similar artists ---
 
 async function generateLastFmSimilar(seeds: Seed[]): Promise<SourceObservation[]> {
   const config = getConfig();
@@ -358,7 +385,7 @@ async function generateLastFmSimilar(seeds: Seed[]): Promise<SourceObservation[]
 
   for (const seed of seeds) {
     try {
-      const similar = await lastfm.getSimilarArtists(seed.name, perSeed);
+      const similar = await musicGraph.getSimilarArtists(seed.name, perSeed);
 
       const isRecent = (seed.windows["7day"] ?? 0) > 0.3 || (seed.windows["1month"] ?? 0) > 0.3;
       const reason: RecommendationReason = isRecent ? "similar_to_recent" : "similar_to_favorite";

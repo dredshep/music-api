@@ -31,6 +31,8 @@ import {
   findVariantByQueryFingerprint,
 } from "../db/repositories/search-variants";
 import * as slskd from "./slskd";
+import type { Wanted } from "../domain/candidate-judging";
+import { parseTitle, trackQueries } from "../domain/version-match";
 
 export interface SemanticSearchParams {
   artist: string;
@@ -40,6 +42,8 @@ export interface SemanticSearchParams {
   preferLrc: boolean;
   maxCandidates: number;
   forceNew?: boolean;
+  /** Known facts about the music; decides the queries and the matching. */
+  wanted?: Wanted;
 }
 
 export interface SemanticSearchResult {
@@ -68,7 +72,8 @@ export async function getOrCreateSemanticSearch(
   const fingerprint = computeSemanticFingerprint(
     params.artist,
     params.title,
-    params.releaseType
+    params.releaseType,
+    params.wanted?.durationMs
   );
 
   if (params.forceNew) {
@@ -123,11 +128,7 @@ async function getOrCreateSemanticSearchUnlocked(
     }
   }
 
-  const queries = generateSearchQueries(
-    params.artist,
-    params.title,
-    params.preferredFormats
-  );
+  const queries = generateSearchQueries(params);
 
   let adoptedCount = 0;
   let createdCount = 0;
@@ -144,6 +145,7 @@ async function getOrCreateSemanticSearchUnlocked(
     preferredFormats: params.preferredFormats,
     preferLrc: params.preferLrc,
     maxCandidates: params.maxCandidates,
+    wanted: params.wanted,
   });
 
   for (const query of queries) {
@@ -263,11 +265,7 @@ async function reconcileSearchVariants(
     }
   }
 
-  const queries = generateSearchQueries(
-    params.artist,
-    params.title,
-    params.preferredFormats
-  );
+  const queries = generateSearchQueries(params);
 
   const missingQueries = queries.filter(
     (q) => !activeFingerprints.has(queryFingerprint(q))
@@ -315,16 +313,18 @@ function queryFingerprint(query: string): string {
     .trim();
 }
 
-function generateSearchQueries(
-  artist: string,
-  title: string,
-  preferredFormats: string[]
-): string[] {
-  const raw = [
-    `${artist} ${title}`,
-    `${artist} - ${title}`,
-    ...(preferredFormats[0] ? [`${artist} ${title} ${preferredFormats[0]}`] : []),
-  ];
+export function generateSearchQueries(params: Pick<SemanticSearchParams, "artist" | "title" | "releaseType" | "preferredFormats" | "wanted">): string[] {
+  const { artist, preferredFormats } = params;
+  // Every word has to be in someone's folder name, so "(2011 Remaster)" or
+  // "(Deluxe Edition)" would hide most copies of the same music.
+  const title = parseTitle(params.title).core;
+  const raw = params.releaseType === "track"
+    ? trackQueries({ artist, title: params.title, album: params.wanted?.album })
+    : [
+        `${artist} ${title}`,
+        ...(preferredFormats[0] ? [`${artist} ${title} ${preferredFormats[0]}`] : []),
+        ...(title !== params.title ? [`${artist} ${params.title}`] : []),
+      ];
 
   const seen = new Set<string>();
   const unique: string[] = [];

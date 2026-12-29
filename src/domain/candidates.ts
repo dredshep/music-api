@@ -1,12 +1,18 @@
 import type { SlskdSearchResponse, SlskdFile } from "../types/upstream";
 import type { FileKind } from "../types/api";
 import { normalizeFileStem, similarityScore } from "./normalization";
+import { versionTags } from "./version-match";
 
 export interface CandidateFile {
   filename: string;
   size: number;
   kind: FileKind;
   extension: string;
+  /** What the peer reports about the audio. Not every client sends it. */
+  lengthSeconds?: number;
+  bitRate?: number;
+  bitDepth?: number;
+  sampleRate?: number;
 }
 
 export interface RawCandidate {
@@ -16,6 +22,8 @@ export interface RawCandidate {
   uploadSpeed: number;
   freeUploadSlots: boolean;
   queueLength: number;
+  /** True when several disc folders were joined into this one. */
+  merged?: boolean;
 }
 
 const AUDIO_EXTENSIONS = new Set([
@@ -62,6 +70,20 @@ export function getFilename(filepath: string): string {
   return normalized.slice(lastSlash + 1);
 }
 
+export function toCandidateFile(file: SlskdFile): CandidateFile {
+  const { kind, extension } = classifyFile(getFilename(file.filename));
+  return {
+    filename: file.filename,
+    size: file.size,
+    kind,
+    extension,
+    ...(file.length ? { lengthSeconds: file.length } : {}),
+    ...(file.bitRate ? { bitRate: file.bitRate } : {}),
+    ...(file.bitDepth ? { bitDepth: file.bitDepth } : {}),
+    ...(file.sampleRate ? { sampleRate: file.sampleRate } : {}),
+  };
+}
+
 export function groupByDirectory(
   responses: SlskdSearchResponse[]
 ): RawCandidate[] {
@@ -89,14 +111,7 @@ export function groupByDirectory(
         continue;
       }
 
-      const fname = getFilename(file.filename);
-      const { kind, extension } = classifyFile(fname);
-      group.files.push({
-        filename: file.filename,
-        size: file.size,
-        kind,
-        extension,
-      });
+      group.files.push(toCandidateFile(file));
     }
   }
 
@@ -233,13 +248,19 @@ export function selectDownloadFiles(files: CandidateFile[]): CandidateFile[] {
  */
 export function selectMatchedTrackFiles(
   files: CandidateFile[],
-  trackTitle: string
+  trackTitle: string,
+  chosenFilename?: string | null
 ): CandidateFile[] {
   const audioFiles = files.filter((f) => f.kind === "audio");
   if (audioFiles.length === 0) return [];
 
+  // The search already compared length, version and quality. Use that file.
+  const chosen = chosenFilename ? audioFiles.find((f) => f.filename === chosenFilename) : undefined;
+  if (chosen) return withSidecars(chosen, files);
+
   const normalizedTitle = normalizeFileStem(trackTitle);
   const strippedTitle = normalizedTitle.replace(/^\d+[\s.\-_]+/, "");
+  const wantedTags = versionTags(trackTitle);
 
   let bestFile = audioFiles[0]!;
   let bestScore = -1;
@@ -261,6 +282,10 @@ export function selectMatchedTrackFiles(
       score = Math.round(similarityScore(stripped, strippedTitle) * 65);
     }
 
+    // "Song (Live)" contains "Song", but it is not the song that was asked for.
+    const unwanted = [...versionTags(stripped)].some((tag) => !wantedTags.has(tag));
+    if (unwanted && score < 96) score -= 40;
+
     if (score > bestScore) {
       bestScore = score;
       bestFile = f;
@@ -271,15 +296,17 @@ export function selectMatchedTrackFiles(
   // is more dangerous than returning a useful error and trying another source.
   if (bestScore < 45) return [];
 
-  const selected: CandidateFile[] = [bestFile];
-  const audioStem = normalizeFileStem(getFilename(bestFile.filename));
+  return withSidecars(bestFile, files);
+}
+
+/** One audio file with its own .lrc and one cover. */
+function withSidecars(audio: CandidateFile, files: CandidateFile[]): CandidateFile[] {
+  const selected: CandidateFile[] = [audio];
+  const audioStem = normalizeFileStem(getFilename(audio.filename));
 
   for (const f of files) {
-    if (f.kind === "lyrics" && f.extension === ".lrc") {
-      const lrcStem = normalizeFileStem(getFilename(f.filename));
-      if (lrcStem === audioStem) {
-        selected.push(f);
-      }
+    if (f.kind === "lyrics" && f.extension === ".lrc" && normalizeFileStem(getFilename(f.filename)) === audioStem) {
+      selected.push(f);
     }
   }
 
@@ -292,6 +319,35 @@ export function selectMatchedTrackFiles(
   if (cover) selected.push(cover);
 
   return selected;
+}
+
+const DISC_FOLDER = /^(cd|disc|disk|lp|vinyl)[\s._-]*\d{1,2}\b/i;
+
+/** Join "Album/CD1" and "Album/CD2" from one person into one release. */
+export function mergeDiscFolders(candidates: RawCandidate[]): RawCandidate[] {
+  const out: RawCandidate[] = [];
+  const byParent = new Map<string, RawCandidate>();
+  for (const candidate of candidates) {
+    if (!DISC_FOLDER.test(getFilename(candidate.directory))) {
+      out.push(candidate);
+      continue;
+    }
+    const parent = getParentDirectory(candidate.directory);
+    const key = `${candidate.peer}::${parent}`;
+    const existing = byParent.get(key);
+    if (existing) {
+      existing.files.push(...candidate.files);
+      existing.merged = true;
+    } else {
+      const first = { ...candidate, files: [...candidate.files] };
+      byParent.set(key, first);
+      out.push(first);
+    }
+  }
+  for (const [key, candidate] of byParent) {
+    if (candidate.merged) candidate.directory = key.slice(candidate.peer.length + 2);
+  }
+  return out;
 }
 
 function dedupeByFilename(files: CandidateFile[]): CandidateFile[] {

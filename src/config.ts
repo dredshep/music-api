@@ -47,9 +47,6 @@ const configSchema = z.object({
   MAX_CONCURRENT_SOULSEEK_SEARCHES: z.coerce.number().default(2),
   MAX_CONCURRENT_NAVIDROME_REQUESTS: z.coerce.number().default(5),
 
-  LASTFM_API_KEY: z.string().min(1, "LASTFM_API_KEY is required"),
-  LASTFM_USERNAME: z.string().min(1, "LASTFM_USERNAME is required"),
-
   LISTENBRAINZ_USERNAME: z.string().default(""),
   LISTENBRAINZ_TOKEN: z.string().default(""),
 

@@ -1,6 +1,6 @@
 import type { GradientAlgorithm, RadioSeedRow, RadioSettings } from "../db/repositories/radio";
 import { normalizeForComparison } from "../domain/normalization";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import { densifyGradientRecordingPathWithSubpathFallback } from "./radio-gradient-densify-subpath";
 import { discoverValidatedCachedRecordingPath } from "./radio-gradient-cached-path";
 import { searchCachedBalancedFixedHopPath } from "./radio-gradient-cached-minimax-hop-search";
@@ -110,15 +110,15 @@ export interface GradientSeedRecordingSources {
 
 const DEFAULT_SOURCES: GradientSeedRecordingSources = {
   async artistTracks(artist, limit) {
-    const rows = await lastfm.getArtistTopTracks(artist, limit);
+    const rows = await musicGraph.getArtistTopTracks(artist, limit);
     return rows.map((row) => ({ artist, title: row.name, mbid: row.mbid || null, weight: row.match }));
   },
   async albumTracks(artist, album, limit) {
-    const rows = await lastfm.getAlbumTracks(artist, album);
+    const rows = await musicGraph.getAlbumTracks(artist, album);
     return rows.slice(0, limit).map((row) => ({ artist: row.artist || artist, title: row.name, mbid: row.mbid || null, weight: row.match }));
   },
   async genreTracks(genre, limit) {
-    const rows = await lastfm.getTagTopTracks(genre, limit);
+    const rows = await musicGraph.getTagTopTracks(genre, limit);
     return rows.map((row) => ({ artist: row.artist, title: row.name, mbid: row.mbid || null, weight: row.match }));
   },
 };
@@ -408,7 +408,7 @@ async function rerouteForListeningProfile(input: {
 /**
  * When recording-level pathfinding fails because the two endpoints are in
  * completely disjoint similarity regions, try an artist-level BFS through
- * Last.fm's `artist.getSimilar` to discover intermediate bridge artists.
+ * similar artists to discover intermediate bridge artists.
  * Returns a list of bridge artist names (excluding the endpoints themselves)
  * that can be used as intermediate waypoints for shorter recording-level hops.
  */
@@ -438,12 +438,12 @@ async function findArtistBridge(
       const batch = queue.splice(0, beamWidth);
       const results = await Promise.all(batch.map(async (node) => {
         if (budget) {
-          if (isBudgetExhausted(budget)) return { node, similar: [] as Awaited<ReturnType<typeof lastfm.getSimilarArtists>> };
+          if (isBudgetExhausted(budget)) return { node, similar: [] as Awaited<ReturnType<typeof musicGraph.getSimilarArtists>> };
           budget.artistBridgeCalls += 1;
         }
         try {
-          return { node, similar: await lastfm.getSimilarArtists(node.artist, 30) };
-        } catch { return { node, similar: [] as Awaited<ReturnType<typeof lastfm.getSimilarArtists>> }; }
+          return { node, similar: await musicGraph.getSimilarArtists(node.artist, 30) };
+        } catch { return { node, similar: [] as Awaited<ReturnType<typeof musicGraph.getSimilarArtists>> }; }
       }));
       let meetingPoint: string | null = null;
       for (const { node, similar } of results) {

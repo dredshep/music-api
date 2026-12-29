@@ -38,6 +38,7 @@ import {
   selectMatchedTrackFiles,
   type CandidateFile,
 } from "../domain/candidates";
+import { allowedReplacements, parseMatch } from "../domain/candidate-judging";
 import {
   hasSameSourceRetryBudget,
   isSystemicSourceFailure,
@@ -182,9 +183,12 @@ async function advanceAcquisition(acquisitionId: string): Promise<void> {
     return;
   }
 
+  const attempted = parseAttemptedCandidates(acquisition);
+  const pool = getCandidatesBySearch(acquisition.search_id);
+  const original = pool.find((candidate) => candidate.id === attempted[0]);
   const next = selectNextAcquisitionCandidate(
-    getCandidatesBySearch(acquisition.search_id),
-    parseAttemptedCandidates(acquisition),
+    allowedReplacements(pool, parseMatch(original?.raw_json ?? null)?.verdict ?? null),
+    attempted,
     parseBlockedPeers(acquisition)
   );
 
@@ -215,7 +219,7 @@ async function enqueueCandidateForAcquisition(
     ? JSON.parse(candidate.files_json)
     : [];
   const filesToDownload = acquisition.release_type === "track"
-    ? selectMatchedTrackFiles(storedFiles, acquisition.title)
+    ? selectMatchedTrackFiles(storedFiles, acquisition.title, parseMatch(candidate.raw_json)?.file)
     : selectDownloadFiles(storedFiles);
   if (filesToDownload.length === 0) {
     throw new Error(

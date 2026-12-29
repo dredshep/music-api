@@ -1,4 +1,4 @@
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import { normalizeForComparison } from "../domain/normalization";
 import type { GradientAlgorithm, RadioSeedRow, RadioSettings } from "../db/repositories/radio";
 
@@ -142,7 +142,7 @@ function addEdge(graph: Graph, fromName: string, toName: string, similarity: num
     const current = bucket.get(b);
     if (!current || score > current.similarity) bucket.set(b, { to: b, similarity: score });
   };
-  // Last.fm similarity is directional. For route discovery, a returned local
+  // Artist similarity is directional. For route discovery, a returned local
   // relationship is treated as undirected adjacency so asymmetric API results
   // do not make the musical graph arbitrarily one-way.
   addOne(from, to);
@@ -281,7 +281,7 @@ async function defaultSimilarArtists(artist: string, limit: number): Promise<Gra
   const now = Date.now();
   const current = similarArtistCache.get(key);
   if (current && current.expires > now) return current.promise;
-  const promise = lastfm.getSimilarArtists(artist, limit).then((rows) => rows
+  const promise = musicGraph.getSimilarArtists(artist, limit).then((rows) => rows
     .filter((row) => row.name.trim() && row.match > 0)
     .map((row) => ({ name: row.name, similarity: clamp(row.match, 0, 1) }))
   );
@@ -302,7 +302,7 @@ const DEFAULT_TRACK_PROVIDER: GradientTrackProvider = {
     const now = Date.now();
     const current = topTrackCache.get(key);
     if (current && current.expires > now) return current.promise;
-    const promise = lastfm.getArtistTopTracks(artist, limit).then((rows) => rows.map((row) => ({
+    const promise = musicGraph.getArtistTopTracks(artist, limit).then((rows) => rows.map((row) => ({
       artist: row.artist || artist,
       title: row.name,
       mbid: row.mbid || null,
@@ -546,7 +546,7 @@ async function genreAnchorArtists(label: string) {
   const now = Date.now();
   const current = tagAnchorCache.get(key);
   if (current && current.expires > now) return current.promise;
-  const promise = lastfm.getTagTopTracks(label, 24).then((tracks) => tracks.map((track) => ({
+  const promise = musicGraph.getTagTopTracks(label, 24).then((tracks) => tracks.map((track) => ({
     artist: track.artist,
     weight: Math.max(0.05, track.match || 1),
   })));
@@ -563,7 +563,7 @@ async function genreAnchorArtists(label: string) {
  * Explicit track/artist/album seeds are narrow anchors. Playlist, liked,
  * library and collection seeds are musical regions represented by several
  * distinct artists from their supplied snapshot. Genre seeds derive several
- * representative artists from Last.fm rather than collapsing to one act.
+ * representative artists for that style rather than collapsing to one act.
  */
 export async function gradientSeedAnchorArtists(seed: RadioSeedRow): Promise<string[]> {
   const supplied = parseSeedTracks(seed.metadata_json);

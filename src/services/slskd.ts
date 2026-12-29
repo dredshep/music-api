@@ -432,6 +432,8 @@ export async function collectSearchResults(
     minMs?: number;
     maxMs?: number;
     preferLrc?: boolean;
+    /** Decides whether the answers so far are good enough to stop waiting. */
+    enough?: (responses: SlskdSearchResponse[]) => boolean;
   } = {}
 ): Promise<SearchCollectionResult> {
   const config = getConfig();
@@ -460,6 +462,12 @@ export async function collectSearchResults(
 
     const pastMinimum = elapsed >= minMs;
     const pastMaximum = elapsed >= maxMs;
+
+    if (opts.enough) {
+      if (allSettled || pastMaximum || (elapsed >= Math.min(minMs, 4000) && opts.enough(lastResponses))) break;
+      await sleep(pollMs);
+      continue;
+    }
 
     if (pastMinimum) {
       const audioDirs = countAudioDirectories(lastResponses);
