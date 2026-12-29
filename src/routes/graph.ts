@@ -93,6 +93,29 @@ graphRoutes.get("/catalogue/artists/:id", async (c) => {
   return c.json(await musicGraph.catalogArtist(valid(numericId, c.req.param("id"))));
 });
 
+graphRoutes.get("/catalogue/album", async (c) => {
+  const query = valid(z.object({ artist: z.string().min(1).max(500), title: z.string().min(1).max(500) }), c.req.query());
+  return c.json({ album: await musicGraph.findCatalogAlbum(query.artist, query.title) });
+});
+
+/** Many at once, for mixes and artist grids. One that fails does not spoil the rest. */
+graphRoutes.post("/catalogue/tracks/find", async (c) => {
+  const { items } = valid(z.object({
+    items: z.array(z.object({
+      artist: z.string().min(1).max(500),
+      title: z.string().min(1).max(500),
+      duration_ms: z.number().int().positive().nullish(),
+    })).min(1).max(100),
+  }), await bodyOf(c));
+  const tracks = await Promise.all(items.map((item) => musicGraph.findCatalogTrack(item.artist, item.title, item.duration_ms ?? undefined).catch(() => null)));
+  return c.json({ tracks });
+});
+
+graphRoutes.post("/catalogue/artists/find", async (c) => {
+  const { names } = valid(z.object({ names: z.array(z.string().min(1).max(500)).min(1).max(100) }), await bodyOf(c));
+  return c.json({ artists: await Promise.all(names.map((name) => musicGraph.findCatalogArtist(name).catch(() => null))) });
+});
+
 graphRoutes.get("/catalogue/track", async (c) => {
   const query = valid(z.object({
     artist: z.string().min(1).max(500),

@@ -46,7 +46,7 @@ type NavidromeMatchResponse = {
 function cacheKey(track: InputTrack, snapshotVersion: string) {
   const durationBucket = track.duration_ms ? Math.round(track.duration_ms / 5000) : 0;
   return [
-    "lib:navidrome-match:v4",
+    "lib:navidrome-match:v5",
     snapshotVersion,
     normalizeForComparison(track.artist),
     normalizeForComparison(track.title),

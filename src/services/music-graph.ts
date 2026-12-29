@@ -784,6 +784,20 @@ export async function findCatalogArtist(name: string): Promise<CatalogArtist | n
   }, (value) => value === null);
 }
 
+/** One release with its songs, by artist and name. */
+export async function findCatalogAlbum(artist: string, title: string): Promise<(CatalogAlbum & { tracks: CatalogTrack[] }) | null> {
+  const wantedArtist = nameKey(primaryArtist(artist));
+  const wantedTitle = nameKey(parseTitle(title).core);
+  if (!wantedArtist || !wantedTitle) return null;
+  const id = await remember(`dz-find-album:${wantedArtist}|${wantedTitle}`, 30 * DAY, async () => {
+    const q = `artist:"${primaryArtist(artist).replace(/"/g, " ")}" album:"${parseTitle(title).core.replace(/"/g, " ")}"`;
+    const data = await askDeezer<{ data?: DzAlbum[] }>(`/search/album?q=${encodeURIComponent(q)}&limit=15`);
+    const rows = (data.data ?? []).filter((row) => nameKey(row.artist?.name ?? "") === wantedArtist && nameKey(parseTitle(row.title).core) === wantedTitle);
+    return rows[0] ? String(rows[0].id) : null;
+  }, (value) => value === null);
+  return id ? catalogAlbum(id) : null;
+}
+
 /** Cover, length and ISRC for one song by name. */
 export async function findCatalogTrack(artist: string, title: string, durationMs?: number): Promise<CatalogTrack | null> {
   const wantedTitle = parseTitle(title);
