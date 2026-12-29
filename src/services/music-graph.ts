@@ -757,7 +757,7 @@ export async function catalogAlbum(id: string): Promise<(CatalogAlbum & { tracks
 
 /** An artist page: photo, best-known songs and releases. */
 export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist; top: CatalogTrack[]; albums: CatalogAlbum[]; related: CatalogArtist[] }> {
-  return remember(`dz-artist:${id}`, 5 * DAY, async () => {
+  return remember(`dz-artist:${id}`, 2 * DAY, async () => {
     const [artist, top, albums, related] = await Promise.all([
       askDeezer<DzArtist>(`/artist/${id}`),
       askDeezer<{ data?: DzTrack[] }>(`/artist/${id}/top?limit=30`).catch(() => ({ data: [] })),
