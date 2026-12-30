@@ -10,7 +10,7 @@ import { z } from "zod";
 import { AppError } from "../middleware/errors";
 import { getConfig } from "../config";
 import * as slskd from "../services/slskd";
-import * as slskdDb from "../services/slskd-db";
+import { remembered, slskdDb } from "../services/slskd-db-thread";
 import {
   getSearch,
   touchSearchUsage,
@@ -226,13 +226,13 @@ managerRoutes.get("/soulseek/history", async (c) => {
     );
   }
 
-  const transfers = slskdDb.transferHistory(query.data);
+  const transfers = await slskdDb.transferHistory(query.data);
   return c.json({ transfers });
 });
 
+const soulseekTotals = remembered(() => Promise.all([slskdDb.soulseekOverview(), slskdDb.soulseekStats()]), 60_000);
 managerRoutes.get("/soulseek/stats", async (c) => {
-  const overview = slskdDb.soulseekOverview();
-  const stats = slskdDb.soulseekStats();
+  const [overview, stats] = await soulseekTotals();
   return c.json({
     available: overview !== null,
     overview,
@@ -245,7 +245,7 @@ managerRoutes.get("/soulseek/stats/breakdown/:direction", async (c) => {
   if (direction !== "Upload" && direction !== "Download") {
     throw new AppError("VALIDATION_ERROR", "Direction must be Upload or Download", 400);
   }
-  const breakdown = slskdDb.stateBreakdown(direction);
+  const breakdown = await slskdDb.stateBreakdown(direction);
   return c.json({ breakdown });
 });
 
@@ -253,13 +253,13 @@ managerRoutes.get("/soulseek/stats/breakdown/:direction", async (c) => {
 
 managerRoutes.get("/soulseek/peers", async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 100), 1), 500);
-  const peers = slskdDb.topPeers(limit);
+  const peers = await slskdDb.topPeers(limit);
   return c.json({ peers });
 });
 
 managerRoutes.get("/soulseek/peers/:username/analytics", async (c) => {
   const username = c.req.param("username");
-  const analytics = slskdDb.peerAnalytics(username);
+  const analytics = await slskdDb.peerAnalytics(username);
   if (!analytics) {
     return c.json({ available: false, analytics: null });
   }
@@ -270,16 +270,16 @@ managerRoutes.get("/soulseek/peers/:username/analytics", async (c) => {
 
 managerRoutes.get("/soulseek/messages", async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 300), 1), 1000);
-  const messages = slskdDb.recentMessages(limit);
+  const messages = await slskdDb.recentMessages(limit);
   return c.json({
-    available: slskdDb.isMessagingDbAvailable(),
+    available: await slskdDb.isMessagingDbAvailable(),
     messages,
   });
 });
 
 managerRoutes.get("/soulseek/messages/:username", async (c) => {
   const username = c.req.param("username");
-  const messages = slskdDb.messagesForUser(username);
+  const messages = await slskdDb.messagesForUser(username);
   return c.json({ messages });
 });
 

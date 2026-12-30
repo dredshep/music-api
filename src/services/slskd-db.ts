@@ -13,8 +13,6 @@ import { existsSync } from "node:fs";
 
 let _transfersDb: Database | null = null;
 let _messagingDb: Database | null = null;
-let _transfersChecked = false;
-let _messagingChecked = false;
 
 function openReadOnly(path: string): Database | null {
   if (!path || !existsSync(path)) return null;
@@ -32,19 +30,12 @@ function openReadOnly(path: string): Database | null {
 }
 
 function getTransfersDb(): Database | null {
-  if (!_transfersChecked) {
-    _transfersChecked = true;
-    _transfersDb = openReadOnly(getConfig().SLSKD_TRANSFERS_DB_PATH);
-  }
-  return _transfersDb;
+  // Not there yet? slskd may start later: look again next time.
+  return (_transfersDb ??= openReadOnly(getConfig().SLSKD_TRANSFERS_DB_PATH));
 }
 
 function getMessagingDb(): Database | null {
-  if (!_messagingChecked) {
-    _messagingChecked = true;
-    _messagingDb = openReadOnly(getConfig().SLSKD_MESSAGING_DB_PATH);
-  }
-  return _messagingDb;
+  return (_messagingDb ??= openReadOnly(getConfig().SLSKD_MESSAGING_DB_PATH));
 }
 
 export function isTransfersDbAvailable(): boolean {
