@@ -55,6 +55,7 @@ export interface TasteTrack {
   source?: "spotify" | "local_history";
   releaseYear?: number | null;
   popularity?: number | null;
+  coverUrl?: string | null;
 }
 
 export interface CreateRadioInput {
@@ -113,6 +114,12 @@ function seededUnit(seed: string, key: string): number {
 function parseSeedMetadata(raw: string | null): Record<string, unknown> {
   try { return raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { return {}; }
 }
+
+/**
+ * A closed seed brings every song the station may play, already chosen to fit a description.
+ * Nothing is added to it: a neighbour of a fitting song often does not fit.
+ */
+export const isClosedSeed = (seed: { metadata_json: string | null }) => parseSeedMetadata(seed.metadata_json).closed === true;
 
 function seedTracks(raw: string | null): TasteTrack[] {
   const metadata = parseSeedMetadata(raw);
@@ -258,6 +265,7 @@ async function collectSeedCandidates(
     const supplied = seedTracks(seed.metadata_json);
     if (supplied.length) {
       const provider = radioSeedProviderBucket(seed.seed_type);
+      const closed = isClosedSeed(seed);
       supplied.forEach((track) => upsertCandidate(map, {
         artist: track.artist,
         title: track.title,
@@ -270,14 +278,16 @@ async function collectSeedCandidates(
         providerScore: track.weight ?? 1,
         seedId: seed.id,
         seedScore: weight * (track.weight ?? 1),
-        familiarity: 1,
+        // Songs somebody picked are known to them. Songs that were found for a description are not.
+        familiarity: closed ? 0 : 1,
         metadata: {
+          ...(track.coverUrl ? { artworkUrl: track.coverUrl } : {}),
           releaseYear: track.releaseYear ?? undefined,
           popularity: track.popularity ?? undefined,
           suppliedSeedType: seed.seed_type,
         },
       }));
-      for (const track of supplied.slice(0, 16)) {
+      for (const track of closed ? [] : supplied.slice(0, 16)) {
         try {
           (await musicGraph.getSimilarTracks(track.artist, track.title, 8)).forEach((t) => addGraph(t, "lastfm_similar"));
         } catch { /* provider-level partial failure */ }
@@ -542,14 +552,16 @@ async function generateCandidates(
   const errors: string[] = [];
   const map = new Map<string, Candidate>();
   for (const seed of seeds) await collectSeedCandidates(seed, map, errors);
-  await collectListenBrainzCandidates(map, errors);
-  await collectMusicBrainzCandidates(seeds, map, errors, (settings.providerWeights.musicbrainz ?? 0) > 0);
-  await collectFeedbackExpansionCandidates(
-    stationId,
-    map,
-    errors,
-    (settings.providerWeights.internal_feedback ?? 0) > 0,
-  );
+  if (!seeds.length || !seeds.every(isClosedSeed)) {
+    await collectListenBrainzCandidates(map, errors);
+    await collectMusicBrainzCandidates(seeds, map, errors, (settings.providerWeights.musicbrainz ?? 0) > 0);
+    await collectFeedbackExpansionCandidates(
+      stationId,
+      map,
+      errors,
+      (settings.providerWeights.internal_feedback ?? 0) > 0,
+    );
+  }
   const negative = await buildNegativeRadioFeedbackPenalties(stationId);
   errors.push(...negative.errors);
 

@@ -810,6 +810,23 @@ export async function catalogTop(id: string): Promise<CatalogTrack[]> {
   }, (value) => value.length === 0);
 }
 
+export interface CatalogPlaylist { id: string; title: string; tracks: CatalogTrack[] }
+
+/** Playlists that people gave this name, with their songs. What people file together says more than any style tag. */
+export async function playlistsCalled(name: string, limit = 8): Promise<CatalogPlaylist[]> {
+  const q = name.trim().replace(/\s+/g, " ").slice(0, 100);
+  return remember(`dz-playlists:${q.toLowerCase()}:${limit}`, 7 * DAY, async () => {
+    const found = await askDeezer<{ data?: Array<{ id: number; title: string; nb_tracks?: number }> }>(`/search/playlist?q=${encodeURIComponent(q)}&limit=${limit * 2}`);
+    // A handful of songs is no style yet, and with a thousand of them it is somebody's whole collection.
+    const usable = (found.data ?? []).filter((row) => (row.nb_tracks ?? 0) >= 8 && row.nb_tracks! <= 400).slice(0, limit);
+    const lists = await Promise.all(usable.map(async (row) => {
+      const tracks = await askDeezer<{ data?: DzTrack[] }>(`/playlist/${row.id}/tracks?limit=100`).catch(() => ({ data: [] }));
+      return { id: String(row.id), title: row.title, tracks: (tracks.data ?? []).filter((track) => track.artist?.name).map((track) => toTrack(track)) };
+    }));
+    return lists.filter((list) => list.tracks.length);
+  }, (value) => value.length === 0);
+}
+
 /** Deezer's page for an artist name. Only an exact name counts. */
 export async function findCatalogArtist(name: string): Promise<CatalogArtist | null> {
   const wanted = nameKey(primaryArtist(name));

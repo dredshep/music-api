@@ -90,6 +90,10 @@ graphRoutes.get("/catalogue/search", async (c) => {
   return c.json(await musicGraph.searchCatalog(valid(z.string().min(1).max(200), c.req.query("q"))));
 });
 
+graphRoutes.get("/catalogue/playlists", async (c) => {
+  return c.json({ playlists: await musicGraph.playlistsCalled(valid(z.string().min(1).max(100), c.req.query("q"))) });
+});
+
 graphRoutes.get("/catalogue/albums/:id", async (c) => {
   return c.json({ album: await musicGraph.catalogAlbum(valid(numericId, c.req.param("id"))) });
 });
