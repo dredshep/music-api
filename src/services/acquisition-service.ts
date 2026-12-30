@@ -203,7 +203,10 @@ async function advanceAcquisition(acquisitionId: string): Promise<void> {
   const next = selectNextAcquisitionCandidate(
     allowedReplacements(pool, parseMatch(original?.raw_json ?? null)?.verdict ?? null),
     attempted,
-    parseBlockedPeers(acquisition)
+    parseBlockedPeers(acquisition),
+    new Date(),
+    // The next V0 before a 320 from someone faster.
+    (candidate) => parseMatch(candidate.raw_json)?.wish ?? 0
   );
 
   if (!next) {

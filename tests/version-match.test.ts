@@ -177,6 +177,9 @@ describe("when MP3 is wanted", () => {
     const score = new Map(judgeCandidates(all, { ...wanted, format: "mp3" }).map((row) => [row.raw.peer, row.score]));
     expect([...score].sort((x, y) => y[1] - x[1]).map(([peer]) => peer)).toEqual(["a", "b", "d", "flac", "c"]);
     expect(judgeCandidates(all, wanted)[0]!.raw.peer).toBe("flac");
+    const wish = new Map(judgeCandidates(all, { ...wanted, format: "mp3" }).map((row) => [row.raw.peer, row.match.wish!]));
+    expect([...wish].sort((x, y) => y[1] - x[1]).map(([peer]) => peer)).toEqual(["a", "b", "d", "flac", "c"]);
+    expect(judgeCandidates(all, wanted)[0]!.match.wish).toBeUndefined();
   });
   test("an album says how it was made", () => {
     const sound = new Map(judgeCandidates(all, wanted).map((row) => [row.raw.peer, row.match]));

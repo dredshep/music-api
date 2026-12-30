@@ -52,4 +52,12 @@ describe("acquisition policy", () => {
     ];
     expect(selectNextAcquisitionCandidate(candidates, [], [])).toBeNull();
   });
+
+  test("goes down the list of wishes before it looks at the score", () => {
+    const row = (id: string, score: number, wish: number) => ({ id, peer: id, score, wish, files_json: "[]", expires_at: new Date(Date.now() + 60_000).toISOString() });
+    const pool = [row("fast-320", 95, 28), row("v0", 60, 30), row("other-v0", 70, 30)];
+    const next = (tried: string[]) => selectNextAcquisitionCandidate(pool, tried, [], new Date(), (c) => c.wish)?.id;
+    expect([next(["v0"]), next(["v0", "other-v0"])]).toEqual(["other-v0", "fast-320"]);
+    expect(selectNextAcquisitionCandidate(pool, [], [])?.id).toBe("fast-320");
+  });
 });

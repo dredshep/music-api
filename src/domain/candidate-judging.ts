@@ -36,6 +36,8 @@ export interface CandidateMatch {
   bitrate_kbps: number | null;
   encoding: Encoding | null;
   matched_tracks: number | null;
+  /** When MP3 is wanted: how near its sound is to the top of that list. Higher is nearer. */
+  wish?: number;
 }
 
 export interface JudgedCandidate {
@@ -92,6 +94,7 @@ function judgeForTrack(raw: RawCandidate, wanted: Wanted): CandidateMatch {
     length_diff_s: best.verdict.durationDiffSeconds,
     length_s: best.file.lengthSeconds ?? null,
     ...soundOf([judged(best.file)], best.file.filename),
+    ...(wanted.format === "mp3" ? { wish: mp3Points([judged(best.file)], soundOf([judged(best.file)], best.file.filename)) } : {}),
     matched_tracks: null,
   };
 }
@@ -112,6 +115,7 @@ function judgeForRelease(raw: RawCandidate, wanted: Wanted): CandidateMatch {
     length_diff_s: null,
     length_s: null,
     ...soundOf(audio, raw.directory),
+    ...(wanted.format === "mp3" ? { wish: mp3Points(audio, soundOf(audio, raw.directory)) } : {}),
     matched_tracks: verdict.matchedTracks,
   };
 }
