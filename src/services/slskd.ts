@@ -154,50 +154,46 @@ export async function startSearches(queries: string[]): Promise<SlskdSearchState
   return results;
 }
 
-/**
- * Find an existing slskd search with a matching fingerprint, or start a new one.
- * Checks both the local variant DB and slskd's search list before creating.
- */
-export async function findOrStartSearch(
-  query: string,
-  checkVariantDb?: (fp: string) => { slskdSearchId: string } | null
-): Promise<{ search: SlskdSearchState; reused: boolean }> {
+/** The same words are not searched for twice within this time; after it, other people are online. */
+export const SAME_SEARCH_MS = 45 * 60_000;
+
+/** slskd writes UTC, with or without saying so. */
+const startOf = ({ startedAt = "" }: SlskdSearchState) => Date.parse(/(Z|[+-]\d\d:\d\d)$/.test(startedAt) ? startedAt : `${startedAt}Z`);
+
+/** Whether a stored search still tells who has something now. */
+export function isUsableSearch(search: SlskdSearchState, now = Date.now()): boolean {
+  const started = startOf(search);
+  if (!Number.isFinite(started) || now - started > SAME_SEARCH_MS) return false;
+  const state = search.state?.toLowerCase() ?? "";
+  if (state.includes("errored")) return false;
+  // Stopped before anybody could answer.
+  return !(state.includes("cancelled") && !search.fileCount);
+}
+
+const starting = new Map<string, Promise<{ search: SlskdSearchState; reused: boolean }>>();
+
+/** Goes on with a recent search for the same words, whoever started it, or starts one. */
+export function findOrStartSearch(query: string): Promise<{ search: SlskdSearchState; reused: boolean }> {
   const fp = searchFingerprint(query);
-
-  if (checkVariantDb) {
-    const knownVariant = checkVariantDb(fp);
-    if (knownVariant) {
-      try {
-        const existing = await getSearch(knownVariant.slskdSearchId);
-        log("info", "slskd_search_reused_from_db", {
-          query,
-          slskd_search_id: existing.id,
-        });
-        return { search: existing, reused: true };
-      } catch {
-        // Variant's slskd search no longer valid — fall through
+  // Two requests at the same moment do not see each other's search in the list yet.
+  const flight = starting.get(fp);
+  if (flight) return flight.then(({ search }) => ({ search, reused: true }));
+  const work = (async () => {
+    try {
+      const recent = (await listSearches())
+        .filter((search) => searchFingerprint(search.searchText ?? "") === fp && isUsableSearch(search))
+        .sort((a, b) => startOf(b) - startOf(a))[0];
+      if (recent) {
+        log("info", "slskd_search_reused_from_list", { query, slskd_search_id: recent.id });
+        return { search: recent, reused: true };
       }
+    } catch {
+      log("warn", "slskd_list_searches_failed_during_dedup", { query });
     }
-  }
-
-  try {
-    const allSearches = await listSearches();
-    for (const existing of allSearches) {
-      const existingFp = searchFingerprint(existing.searchText ?? "");
-      if (existingFp === fp) {
-        log("info", "slskd_search_reused_from_list", {
-          query,
-          slskd_search_id: existing.id,
-        });
-        return { search: existing, reused: true };
-      }
-    }
-  } catch {
-    log("warn", "slskd_list_searches_failed_during_dedup", { query });
-  }
-
-  const search = await startSearch(query);
-  return { search, reused: false };
+    return { search: await startSearch(query), reused: false };
+  })().finally(() => starting.delete(fp));
+  starting.set(fp, work);
+  return work;
 }
 
 export async function listSearches(): Promise<SlskdSearchState[]> {
@@ -426,7 +422,36 @@ export interface SearchCollectionResult {
  *  - After the minimum, return early if ≥1 audio-bearing directory exists.
  *  - Otherwise wait until all slskd searches report complete or `maxMs` elapses.
  */
-export async function collectSearchResults(
+/** Stays under the time after which the caller hangs up. */
+const UNFINISHED_MAX_MS = 70_000;
+
+/** How many requests wait for a search: the same one can serve FLAC and MP3. */
+const waiting = new Map<string, number>();
+
+/** Makes room for the next in line. What was found so far stays. */
+function stopSearches(searches: SlskdSearchState[]): void {
+  for (const { id } of searches) {
+    if ((waiting.get(id) ?? 0) > 1) continue;
+    void slskdFetch(`/searches/${id}`, { method: "PUT" }).catch((error) => {
+      log("warn", "slskd_search_stop_failed", { slskd_search_id: id, error: error instanceof Error ? error.message : String(error) });
+    });
+  }
+}
+
+export async function collectSearchResults(...[searchIds, opts]: Parameters<typeof collect>): Promise<SearchCollectionResult> {
+  for (const id of searchIds) waiting.set(id, (waiting.get(id) ?? 0) + 1);
+  try {
+    return await collect(searchIds, opts);
+  } finally {
+    for (const id of searchIds) {
+      const left = waiting.get(id)! - 1;
+      if (left) waiting.set(id, left);
+      else waiting.delete(id);
+    }
+  }
+}
+
+async function collect(
   searchIds: string[],
   opts: {
     minMs?: number;
@@ -464,7 +489,14 @@ export async function collectSearchResults(
     const pastMaximum = elapsed >= maxMs;
 
     if (opts.enough) {
-      if (allSettled || pastMaximum || (elapsed >= Math.min(minMs, 4000) && opts.enough(lastResponses))) break;
+      // slskd runs two searches at a time, keeps the others in line, and hands
+      // over answers only when a search has ended. So running out of time with
+      // nothing in hand means "not yet", not "nobody".
+      const enough = elapsed >= Math.min(minMs, 4000) && opts.enough(lastResponses);
+      if (allSettled || enough || elapsed >= UNFINISHED_MAX_MS || (pastMaximum && lastResponses.length > 0)) {
+        if (lastResponses.length > 0) stopSearches(lastStates.filter((state) => !isSearchComplete(state)));
+        break;
+      }
       await sleep(pollMs);
       continue;
     }

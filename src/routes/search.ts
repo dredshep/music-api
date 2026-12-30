@@ -142,7 +142,7 @@ searchRoutes.post("/search", async (c) => {
 
     // Collect results from slskd (fresh or refreshed)
     const collectFn = semantic.reused
-      ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 15000 })
+      ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 60_000 })
       : () => slskd.collectSearchResults(slskdSearchIds, {
           minMs: config.SEARCH_COLLECTION_MS,
           maxMs: collectionLimit(wanted, prefer_lrc),
@@ -409,7 +409,7 @@ searchRoutes.post("/acquire/preview", async (c) => {
 
   // Collect results from slskd
   const collectFn = semantic.reused
-    ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 15000 })
+    ? () => slskd.refreshSearchResults(slskdSearchIds, { waitMs: 60_000 })
     : () => slskd.collectSearchResults(slskdSearchIds, {
         minMs: config.SEARCH_COLLECTION_MS,
         maxMs: collectionLimit(wanted, true),

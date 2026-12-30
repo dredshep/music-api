@@ -7,6 +7,7 @@ export interface SlskdSearchState {
   responseCount: number;
   fileCount: number;
   isComplete?: boolean;
+  startedAt?: string;
 }
 
 /**

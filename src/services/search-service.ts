@@ -28,7 +28,6 @@ import {
   upsertSearchVariant,
   getVariantsForSearch,
   markVariantMissing,
-  findVariantByQueryFingerprint,
 } from "../db/repositories/search-variants";
 import * as slskd from "./slskd";
 import type { Wanted } from "../domain/candidate-judging";
@@ -63,8 +62,8 @@ const inFlightSemanticSearches = new Map<string, Promise<SemanticSearchResult>>(
 
 /**
  * Core entrypoint: find or create a semantic search, reusing existing
- * slskd searches wherever possible. Explicit forceNew requests intentionally
- * bypass reuse/adoption and always create fresh slskd search variants.
+ * slskd searches wherever possible. forceNew judges the answers again, but
+ * even then the same words go to Soulseek only once in SAME_SEARCH_MS.
  */
 export async function getOrCreateSemanticSearch(
   params: SemanticSearchParams
@@ -109,7 +108,8 @@ async function getOrCreateSemanticSearchUnlocked(
 
   if (!params.forceNew) {
     const existing = findSearchByFingerprint(fingerprint);
-    if (existing) {
+    // An old one names people who are long gone.
+    if (existing && Date.now() - Date.parse(existing.created_at) < slskd.SAME_SEARCH_MS) {
       log("info", "semantic_search_reused", {
         search_id: existing.id,
         fingerprint,
@@ -154,26 +154,7 @@ async function getOrCreateSemanticSearchUnlocked(
     if (coveredFingerprints.has(qfp)) continue;
     coveredFingerprints.add(qfp);
 
-    if (params.forceNew) {
-      const slskdSearch = await slskd.startSearch(query);
-      upsertSearchVariant({
-        semanticSearchId: searchRecord.id,
-        query,
-        queryFingerprint: qfp,
-        slskdSearchId: slskdSearch.id,
-      });
-      slskdSearchIds.push(slskdSearch.id);
-      createdCount++;
-      continue;
-    }
-
-    const { search: slskdSearch, reused } = await slskd.findOrStartSearch(
-      query,
-      (fp) => {
-        const variant = findVariantByQueryFingerprint(fp);
-        return variant ? { slskdSearchId: variant.slskd_search_id } : null;
-      }
-    );
+    const { search: slskdSearch, reused } = await slskd.findOrStartSearch(query);
     upsertSearchVariant({
       semanticSearchId: searchRecord.id,
       query,
@@ -277,13 +258,7 @@ async function reconcileSearchVariants(
       const qfp = queryFingerprint(query);
       if (activeFingerprints.has(qfp)) continue;
 
-      const { search: slskdSearch, reused } = await slskd.findOrStartSearch(
-        query,
-        (fp) => {
-          const variant = findVariantByQueryFingerprint(fp);
-          return variant ? { slskdSearchId: variant.slskd_search_id } : null;
-        }
-      );
+      const { search: slskdSearch, reused } = await slskd.findOrStartSearch(query);
       upsertSearchVariant({
         semanticSearchId: search.id,
         query,
