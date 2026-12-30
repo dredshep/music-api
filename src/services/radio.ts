@@ -515,7 +515,8 @@ function scoreCandidates(
     const recency = releaseYear ? Math.max(0, Math.min(1, Math.exp(-Math.max(0, currentYear - releaseYear) / 7))) : 0.5;
     const releaseAgeScore = (recency - 0.5) * 2 * settings.releaseAgeBias;
     const genreScore = radioGenreAffinity(candidate.seedScores, seeds) * settings.genreSimilarity * 0.25;
-    const historyTrackPenalty = (history.tracks.get(candidate.key) ?? 0) * settings.repeatStrength * 0.65;
+    // A song the user likes scores 3 to 4. Less than half of that would bring the same favourites back every time.
+    const historyTrackPenalty = (history.tracks.get(candidate.key) ?? 0) * settings.repeatStrength * 2.2;
     const historyArtistPenalty = (history.artists.get(radioArtistCooldownKey(candidate.artist)) ?? 0) * settings.repeatStrength * 0.35;
     const negativeFeedbackPenalty = negativeNeighborhood.get(candidate.key) ?? 0;
     const surprise = seededUnit(randomSeed, candidate.key) * settings.surprise;
