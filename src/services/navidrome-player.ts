@@ -249,32 +249,48 @@ async function navidromeNativeToken(force = false): Promise<string> {
   return body.token;
 }
 
-/**
- * Subsonic `path` is a virtual Artist/Album/Title path. Filesystem ops need the
- * real library-relative path from Navidrome's native song API.
- */
-export async function getSongLibraryPath(id: string): Promise<string> {
-  const config = getConfig();
-  const url = `${config.NAVIDROME_URL.replace(/\/$/, "")}/api/song/${encodeURIComponent(id)}`;
-
+async function nativeGet(path: string): Promise<Response> {
+  const url = `${getConfig().NAVIDROME_URL.replace(/\/$/, "")}${path}`;
   const fetchOnce = async (token: string) =>
-    fetch(url, { headers: { "x-nd-authorization": `Bearer ${token}` } });
+    fetch(url, { headers: { "x-nd-authorization": `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
 
   let response = await fetchOnce(await navidromeNativeToken());
   if (response.status === 401) {
     response = await fetchOnce(await navidromeNativeToken(true));
   }
+  if (!response.ok && response.status !== 404) {
+    throw new AppError("NAVIDROME_UNAVAILABLE", `Navidrome song API returned ${response.status}`, 502, true);
+  }
+  return response;
+}
+
+/**
+ * Subsonic `path` is a virtual Artist/Album/Title path. Filesystem ops need the
+ * real library-relative path from Navidrome's native song API.
+ */
+export async function getSongLibraryPath(id: string): Promise<string> {
+  const response = await nativeGet(`/api/song/${encodeURIComponent(id)}`);
   if (response.status === 404) {
     throw new AppError("NOT_FOUND", "Navidrome song not found", 404);
-  }
-  if (!response.ok) {
-    throw new AppError("NAVIDROME_UNAVAILABLE", `Navidrome song API returned ${response.status}`, 502, true);
   }
   const body = (await response.json()) as { path?: string };
   if (!body.path?.trim()) {
     throw new AppError("NO_SONG_PATH", "Navidrome did not return a filesystem path", 422);
   }
   return body.path;
+}
+
+/** The real path of every song, by id. Navidrome sends about 1.7 KB for each, so it is asked in parts. */
+export async function listLibraryPaths(): Promise<Array<[id: string, path: string]>> {
+  const PART = 2000;
+  const files = new Map<string, string>();
+  for (let start = 0; ; start += PART) {
+    const response = await nativeGet(`/api/song?_start=${start}&_end=${start + PART}&_sort=id&_order=ASC`);
+    if (!response.ok) throw new AppError("NAVIDROME_UNAVAILABLE", `Navidrome song API returned ${response.status}`, 502, true);
+    const rows = (await response.json()) as Array<{ id: string; path?: string; missing?: boolean }>;
+    for (const row of rows) if (row.path && !row.missing) files.set(row.id, row.path);
+    if (rows.length < PART) return [...files];
+  }
 }
 
 export async function getArtist(id: string): Promise<{ artist: PlayerArtist; albums: PlayerAlbum[] }> {

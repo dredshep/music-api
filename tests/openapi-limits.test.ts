@@ -21,6 +21,8 @@ const MANAGER_ONLY_PATHS = [
   "/v1/library/artists/{id}",
   "/v1/library/starred",
   "/v1/library/genres",
+  "/v1/library/files",
+  "/v1/library/folder-picture",
   "/v1/library/delete",
   "/v1/downloads/{job_id}/files",
   "/v1/downloads/{job_id}/files/{file_id}/control",

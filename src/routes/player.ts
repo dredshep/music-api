@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getConfig } from "../config";
 import { AppError } from "../middleware/errors";
 import * as navidromePlayer from "../services/navidrome-player";
+import { folderPicture, libraryFiles } from "../services/library-files";
 import { canSubmitListen, submitSingleListen } from "../services/listenbrainz-submit";
 
 export const playerRoutes = new Hono();
@@ -190,6 +191,21 @@ playerRoutes.get("/library/starred", async (c) => {
 playerRoutes.get("/library/genres", async (c) => {
   const genres = await navidromePlayer.listGenres();
   return c.json({ genres, total: genres.length });
+});
+
+/** Where every song is on the disk. With `known` the list only comes when it is another one. */
+playerRoutes.get("/library/files", async (c) => {
+  const { version, files } = await libraryFiles();
+  return c.json(c.req.query("known") === version ? { version, changed: false } : { version, changed: true, files });
+});
+
+/** The picture that lies in a folder, for music whose files have none. */
+playerRoutes.get("/library/folder-picture", async (c) => {
+  const folder = c.req.query("folder")?.trim();
+  if (!folder || folder.length > 1000) throw new AppError("VALIDATION_ERROR", "folder is required", 400);
+  const picture = await folderPicture(configuredLibraryRoot(), folder);
+  if (!picture) throw new AppError("NOT_FOUND", "There is no picture in this folder", 404);
+  return new Response(picture, { headers: { "Content-Type": picture.type, "Cache-Control": "private, max-age=86400" } });
 });
 
 function configuredLibraryRoot(): string {
