@@ -43,12 +43,21 @@ describe("a finished download", () => {
     updateJobStatus(job.id, status);
     return tidyDownload(job.id);
   };
+  let databaseBefore: string | undefined;
   beforeAll(() => {
+    databaseBefore = process.env.DATABASE_PATH;
     Object.assign(process.env, { DATABASE_PATH: path.join(home, "test.sqlite"), LIBRARY_MUSIC_PATH: music });
     resetConfigForTests();
     initDatabase();
   });
-  afterAll(() => { delete process.env.LIBRARY_MUSIC_PATH; resetConfigForTests(); rmSync(home, { recursive: true, force: true }); });
+  // Put back what was there: the next test file must not be left with a folder that is gone.
+  afterAll(() => {
+    delete process.env.LIBRARY_MUSIC_PATH;
+    if (databaseBefore === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = databaseBefore;
+    resetConfigForTests();
+    rmSync(home, { recursive: true, force: true });
+  });
 
   test("moves out of a folder shared with others, and leaves theirs alone", async () => {
     put("CD1/01 Other.flac", "other");
