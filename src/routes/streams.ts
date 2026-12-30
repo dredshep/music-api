@@ -1,5 +1,5 @@
 /** Manager-only: which upload is the song that was asked for, and keeping a copy of it. */
-import { mkdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { mkdir, rename, rm, rmdir, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -115,4 +115,12 @@ streamRoutes.delete("/streams/keep", async (c) => {
   }
   await navidrome.startScan().catch(() => {});
   return c.json({ removed: true });
+});
+
+/** Room on the disk that holds the music. */
+streamRoutes.get("/disk", async (c) => {
+  const root = loadConfig().LIBRARY_MUSIC_PATH?.trim();
+  if (!root) throw new AppError("NOT_CONFIGURED", "The music folder is not set up", 503);
+  const disk = await statfs(root);
+  return c.json({ free_bytes: disk.bavail * disk.bsize, total_bytes: disk.blocks * disk.bsize });
 });
