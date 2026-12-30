@@ -9,8 +9,8 @@ export type RadioHistoryPenalties = {
 /**
  * Continuous repeat pressure across prior saved generations.
  *
- * Recent generations matter much more than old ones, and tracks later in the
- * sampled history matter less. This complements the within-generation artist
+ * Recent generations matter much more than old ones. Within one generation every
+ * track counts the same: "new songs" means none of the last ones. This complements the within-generation artist
  * cooldown rather than replacing it. Old music is never permanently excluded.
  */
 export function buildRadioHistoryPenalties(
@@ -31,9 +31,9 @@ export function buildRadioHistoryPenalties(
     const timeDecay = Math.exp(-ageDays / 14);
     if (timeDecay < 0.01) break;
 
+    const sequenceDecay = Math.exp(-observed / Math.max(8, horizon / 3));
     for (const track of getGenerationTracks(generation.id)) {
       if (observed >= horizon) return { tracks, artists };
-      const sequenceDecay = Math.exp(-observed / Math.max(8, horizon / 3));
       const pressure = Math.max(0, Math.min(1, timeDecay * sequenceDecay));
       tracks.set(track.canonical_key, Math.max(tracks.get(track.canonical_key) ?? 0, pressure));
       const artistKey = radioArtistCooldownKey(track.artist);
