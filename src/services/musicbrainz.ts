@@ -1,6 +1,7 @@
 import { getConfig } from "../config";
 import { log } from "../middleware/logging";
 import { AppError } from "../middleware/errors";
+import { askMetaBrainz } from "./metabrainz";
 import { getCache, setCache } from "../db/repositories/cache";
 import type {
   MBArtist,
@@ -57,7 +58,7 @@ async function singleAttempt(url: string, userAgent: string): Promise<Response> 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ABORT_TIMEOUT_MS);
   try {
-    return await fetch(url, {
+    return await askMetaBrainz(url, {
       headers: { "User-Agent": userAgent, Accept: "application/json" },
       signal: controller.signal,
     });

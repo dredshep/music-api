@@ -93,6 +93,10 @@ graphRoutes.get("/catalogue/artists/:id", async (c) => {
   return c.json(await musicGraph.catalogArtist(valid(numericId, c.req.param("id"))));
 });
 
+graphRoutes.get("/catalogue/artists/:id/top", async (c) => {
+  return c.json({ tracks: await musicGraph.catalogTop(valid(numericId, c.req.param("id"))) });
+});
+
 graphRoutes.get("/catalogue/album", async (c) => {
   const query = valid(z.object({ artist: z.string().min(1).max(500), title: z.string().min(1).max(500) }), c.req.query());
   return c.json({ album: await musicGraph.findCatalogAlbum(query.artist, query.title) });

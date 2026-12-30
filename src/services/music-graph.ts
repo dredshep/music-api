@@ -14,6 +14,7 @@ import { parseTitle, primaryArtist, versionTags } from "../domain/version-match"
 import { AppError } from "../middleware/errors";
 import { log } from "../middleware/logging";
 import { getSimilarRecordings } from "./listenbrainz";
+import { askMetaBrainz } from "./metabrainz";
 import * as musicbrainz from "./musicbrainz";
 
 const LB = "https://api.listenbrainz.org/1";
@@ -128,7 +129,7 @@ async function askListenBrainz<T>(url: string, body?: unknown): Promise<T> {
       await waitForPause("lb");
       let res: Response;
       try {
-        res = await fetch(url, {
+        res = await askMetaBrainz(url, {
           method: body === undefined ? "GET" : "POST",
           headers: {
             "User-Agent": USER_AGENT,
@@ -141,6 +142,7 @@ async function askListenBrainz<T>(url: string, body?: unknown): Promise<T> {
           signal: AbortSignal.timeout(20_000),
         });
       } catch (error) {
+        if (error instanceof AppError) throw error;
         if (attempt < 1) continue;
         throw new AppError("LISTENBRAINZ_UNAVAILABLE", error instanceof Error ? error.message : "ListenBrainz did not answer", 502, true);
       }
@@ -772,6 +774,14 @@ export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist
       related: (related.data ?? []).map(toArtist),
     };
   });
+}
+
+/** An artist's best-known songs in the open catalogue. */
+export async function catalogTop(id: string): Promise<CatalogTrack[]> {
+  return remember(`dz-top:${id}`, 14 * DAY, async () => {
+    const top = await askDeezer<{ data?: DzTrack[] }>(`/artist/${id}/top?limit=30`);
+    return (top.data ?? []).map((row) => toTrack(row));
+  }, (value) => value.length === 0);
 }
 
 /** Deezer's page for an artist name. Only an exact name counts. */

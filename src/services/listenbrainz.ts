@@ -1,6 +1,7 @@
 import { getConfig } from "../config";
 import { log } from "../middleware/logging";
 import { AppError } from "../middleware/errors";
+import { askMetaBrainz } from "./metabrainz";
 
 const BASE_URL = "https://api.listenbrainz.org";
 const LABS_URL = "https://labs.api.listenbrainz.org";
@@ -48,7 +49,7 @@ async function requestJson<T>(url: URL, input?: { body?: unknown; timeoutMs?: nu
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), input?.timeoutMs ?? 15000);
   try {
-    const res = await fetch(url.toString(), {
+    const res = await askMetaBrainz(url.toString(), {
       method: input?.body === undefined ? "GET" : "POST",
       headers: requestHeaders(input?.body !== undefined),
       body: input?.body === undefined ? undefined : JSON.stringify(input.body),
