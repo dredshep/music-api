@@ -36,7 +36,7 @@ export const incomingFolder = () => process.env.STREAM_INCOMING_PATH?.trim() || 
 
 export const soulseekId = (wanted: WantedTrack) =>
   createHash("sha1").update(`${fold(wanted.artist)}|${fold(wanted.title)}|${wanted.durationMs ? Math.round(wanted.durationMs / 10_000) : 0}`).digest("hex").slice(0, 16);
-const cacheKey = (id: string) => `slsk-stream:v1:${id}`;
+const cacheKey = (id: string) => `slsk-stream:v2:${id}`;
 const extensionOf = (filename: string) => filename.match(PLAYABLE)?.[0].toLowerCase() ?? "";
 
 /** The people to ask, best first: the right song, then somebody who can send now, then whoever is done soonest. */

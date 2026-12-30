@@ -163,6 +163,12 @@ describe("trackQueries", () => {
     expect(trackQueries({ artist: "Radiohead", title: "Creep", album: "Pablo Honey" })[2]).toBe("Pablo Honey Creep");
     expect(trackQueries({ artist: "Darude", title: "Sandstorm - JS16 Remix" })[0]).toBe("Darude Sandstorm js16 remix");
   });
+  test("an apostrophe parts two words", () => {
+    const asked = (title: string, artist = "A") => trackQueries({ artist, title })[0];
+    expect(asked("La volpe d'oro", "Murmur Mori")).toBe("Murmur Mori La volpe oro");
+    expect(asked("Ain’t No Sunshine", "Bill Withers")).toBe("Bill Withers Ain t No Sunshine");
+    expect(asked("I'm on Fire", "Guns N' Roses")).toBe("Guns N Roses I m on Fire");
+  });
 });
 
 describe("when MP3 is wanted", () => {

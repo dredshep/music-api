@@ -536,7 +536,8 @@ export function judgeRelease(folder: string, audio: JudgedFile[], wanted: Wanted
 export function trackQueries(wanted: WantedTrack): string[] {
   const { core, qualifier, tags } = parseTitle(wanted.title);
   const artist = primaryArtist(wanted.artist);
-  const simple = (value: string) => value.replace(/['’‘`´]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // "d'oro" is two words to Soulseek, and "doro" none. The short one in front only gets in the way.
+  const simple = (value: string) => value.replace(/(?<!\p{L})\p{L}{1,2}['’‘`´](?=\p{L}{3})/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const song = simple(core);
   let special = "";
   if (tags.has("remix") || tags.has("mix")) {
