@@ -45,6 +45,11 @@ graphRoutes.get("/graph/artists/:mbid/similar", async (c) => {
   return c.json({ artists: await musicGraph.similarArtistsByMbid(id, count(40, 100).parse(c.req.query("limit"))) });
 });
 
+/** Who a name belongs to, for artists the open catalogue does not have. */
+graphRoutes.get("/graph/artist", async (c) => {
+  return c.json({ artist: await musicGraph.resolveArtist(valid(z.string().min(1).max(500), c.req.query("name"))) });
+});
+
 graphRoutes.get("/graph/artists/:mbid/top", async (c) => {
   const id = valid(mbid, c.req.param("mbid"));
   return c.json({ tracks: await musicGraph.topTracksByMbid(id, count(20, 60).parse(c.req.query("limit"))) });
