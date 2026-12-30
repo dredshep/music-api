@@ -557,15 +557,15 @@ export async function getTrackProfile(artist: string, track: string): Promise<Gr
   });
 }
 
-/** Songs for a style. `from` and `to` pick how well known they are, 0-100. */
-export async function tagTracks(tag: string, options: { from?: number; to?: number; count?: number } = {}): Promise<GraphTrack[]> {
+/** Songs for a style. `from` and `to` pick how well known they are, 0-100. Several styles: songs that have all of them. */
+export async function tagTracks(tag: string | string[], options: { from?: number; to?: number; count?: number } = {}): Promise<GraphTrack[]> {
   const from = options.from ?? 40;
   const to = options.to ?? 100;
   const count = options.count ?? 80;
-  const name = tag.trim().toLowerCase();
-  return remember(`tag:${name}:${from}:${to}:${count}`, 5 * DAY, async () => {
+  const names = [tag].flat().map((name) => name.trim().toLowerCase());
+  return remember(`tag:${names.join("+")}:${from}:${to}:${count}`, 5 * DAY, async () => {
     const rows = (await askListenBrainz<Array<{ recording_mbid: string; percent?: number }>>(
-      `${LB}/lb-radio/tags?tag=${encodeURIComponent(name)}&operator=OR&pop_begin=${from}&pop_end=${to}&count=${count}`,
+      `${LB}/lb-radio/tags?${names.map((name) => `tag=${encodeURIComponent(name)}`).join("&")}&operator=${names.length > 1 ? "AND" : "OR"}&pop_begin=${from}&pop_end=${to}&count=${count}`,
     )) ?? [];
     const meta = await recordingsByMbid(rows.map((row) => row.recording_mbid));
     return rows
@@ -579,8 +579,34 @@ export async function tagTracks(tag: string, options: { from?: number; to?: numb
   }, (value) => value.length === 0);
 }
 
+/** Fewer songs than this do not make a station. */
+const ENOUGH_TAGGED = 40;
+
+/** Other ways to say a style: "occitan folk" is also "occitan folk music", and "occitan" together with "folk". */
+export function otherTags(tag: string): string[][] {
+  const words = tag.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const plain = words.length > 1 && words.at(-1) === "music" ? words.slice(0, -1) : words;
+  if (!plain.length) return [];
+  const other = plain.length < words.length ? plain : [...plain, "music"];
+  const parts = plain.slice(1, 5).map((_, at) => [plain.slice(0, at + 1).join(" "), plain.slice(at + 1).join(" ")]);
+  return [[other.join(" ")], ...parts];
+}
+
+/** Songs for a style somebody typed. Styles that people rarely use as a tag are looked for in other words too. */
 export async function getTagTopTracks(tag: string, limit = 30): Promise<GraphTrack[]> {
-  return (await tagTracks(tag, { count: Math.max(80, limit) })).slice(0, limit);
+  const options = { count: Math.max(80, limit) };
+  const exact = await tagTracks(tag, options);
+  if (exact.length >= Math.min(limit, ENOUGH_TAGGED)) return exact.slice(0, limit);
+  const more = await Promise.allSettled(otherTags(tag).map((tags) => tagTracks(tags, options)));
+  const songs = new Map(exact.map((track) => [track.mbid, track]));
+  for (const result of more) {
+    if (result.status !== "fulfilled") continue;
+    // Close, but not what was asked for word by word.
+    for (const track of result.value) if (!songs.has(track.mbid)) songs.set(track.mbid, { ...track, match: track.match * 0.8 });
+  }
+  const failed = more.find((result) => result.status === "rejected");
+  if (!songs.size && failed) throw failed.reason;
+  return [...songs.values()].slice(0, limit).map((track, index) => ({ ...track, rank: index + 1 }));
 }
 
 /** The track list of an album, with lengths, from MusicBrainz. */

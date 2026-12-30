@@ -55,6 +55,52 @@ describe("finding a release in the catalogue", () => {
   });
 });
 
+describe("songs for a style", () => {
+  /** Songs by tag, as ListenBrainz gives them: `tags` joined with "+" when all of them are asked for. */
+  const tagged = (songs: Record<string, string[]>, broken: string[] = []) => {
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/lb-radio/tags")) {
+        const key = url.searchParams.getAll("tag").join("+");
+        asked.push(`${url.searchParams.get("operator")} ${key}`);
+        if (broken.includes(key)) return new Response("no", { status: 400 });
+        return Response.json((songs[key] ?? []).map((recording_mbid) => ({ recording_mbid, percent: 100 })));
+      }
+      const { recording_mbids } = JSON.parse(String(init?.body)) as { recording_mbids: string[] };
+      return Response.json(Object.fromEntries(recording_mbids.map((id) => [id, { artist: { name: "Somebody" }, recording: { name: `Song ${id}` } }])));
+    }) as unknown as typeof fetch;
+    return asked;
+  };
+  const many = (name: string, count: number) => Array.from({ length: count }, (_, at) => `${name}${at}`);
+
+  test("a style with enough songs is asked for once, word by word", async () => {
+    const asked = tagged({ "test shoegaze": many("shoe", 80) });
+    expect(await graph.getTagTopTracks("Test Shoegaze", 80)).toHaveLength(80);
+    expect(asked).toEqual(["OR test shoegaze"]);
+  });
+
+  test("a style nobody tags that way is found in other words, closest first", async () => {
+    const asked = tagged({ "occitan folk music": ["m1", "both"], "occitan+folk": ["both", "p1"] });
+    const rows = await graph.getTagTopTracks("occitan folk", 80);
+    expect(rows.map((row) => [row.mbid, row.rank])).toEqual([["m1", 1], ["both", 2], ["p1", 3]]);
+    expect(asked.sort()).toEqual(["AND occitan+folk", "OR occitan folk", "OR occitan folk music"]);
+  });
+
+  test("one failed question does not lose the songs of the others, but no answer at all is an error", async () => {
+    tagged({ "breton+punk": ["b1"] }, ["breton punk music"]);
+    expect(await graph.getTagTopTracks("breton punk", 80)).toHaveLength(1);
+    tagged({}, ["corsican punk music", "corsican+punk"]);
+    expect(graph.getTagTopTracks("corsican punk", 80)).rejects.toThrow("ListenBrainz returned 400");
+  });
+
+  test("other words for a style", () => {
+    expect(graph.otherTags("Romanian  doom metal")).toEqual([["romanian doom metal music"], ["romanian", "doom metal"], ["romanian doom", "metal"]]);
+    expect(graph.otherTags("occitan folk music")).toEqual([["occitan folk"], ["occitan", "folk"]]);
+    expect(graph.otherTags("folk")).toEqual([["folk music"]]);
+  });
+});
+
 describe("music graph", () => {
   test("similar artists are ordered, scaled, and exclude the artist", async () => {
     answer([["similar-artists", [
