@@ -85,7 +85,7 @@ async function rateLimitedFetch<T>(
     const config = getConfig();
     let lastError: unknown;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       await waitForSlot();
 
       let res: Response;
@@ -118,9 +118,10 @@ async function rateLimitedFetch<T>(
 
       if (TRANSIENT_HTTP.has(res.status)) {
         lastError = new Error(`MusicBrainz returned HTTP ${res.status}`);
-        if (attempt === 0) {
+        // "Currently busy, please try again later": so do that, a little later each time.
+        if (attempt < 2) {
           log("warn", "musicbrainz_http_retry", { url, status: res.status });
-          await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+          await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * (attempt + 1)));
           continue;
         }
         break;
@@ -206,7 +207,7 @@ export async function searchArtist(
 ): Promise<MBArtistResult[]> {
   const config = getConfig();
   const url = `${config.MUSICBRAINZ_URL}/artist?query=${encodeURIComponent(query)}&limit=${limit}&fmt=json`;
-  const cacheKey = `mb:artist_search:${query.toLowerCase()}`;
+  const cacheKey = `mb:artist_search:${limit}:${query.toLowerCase()}`;
   const cacheTtl = config.ARTIST_CACHE_DAYS * 24 * 60 * 60 * 1000;
 
   const result = await rateLimitedFetch<MBArtistSearchResult>(

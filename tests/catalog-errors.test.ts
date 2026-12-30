@@ -227,8 +227,9 @@ describe("musicbrainz rateLimitedFetch", () => {
     }
   });
 
-  test("HTTP 503 retries once then throws on second 503", async () => {
+  test("HTTP 503 is tried three times, then throws", async () => {
     stubFetch([
+      { status: 503 },
       { status: 503 },
       { status: 503 },
     ]);
@@ -241,9 +242,9 @@ describe("musicbrainz rateLimitedFetch", () => {
       const appErr = err as AppError;
       expect(appErr.code).toBe("MUSICBRAINZ_UNAVAILABLE");
       expect(appErr.status).toBe(503);
-      expect(fetchCalls.length).toBe(2);
+      expect(fetchCalls.length).toBe(3);
     }
-  });
+  }, 20_000);
 
   test("in-flight map is cleared after failure", async () => {
     const tlsError = new TypeError("certificate verify failed");

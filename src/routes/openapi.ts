@@ -535,6 +535,11 @@ const spec = {
                     default: false,
                     description: "Force re-fetch from MusicBrainz even if cache is fresh",
                   },
+                  exact_name: {
+                    type: "boolean",
+                    default: false,
+                    description: "Answer 409 AMBIGUOUS_ARTIST with the closest artists when nobody has exactly this name, instead of taking the first",
+                  },
                 },
                 required: ["artist"],
               },
