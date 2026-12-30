@@ -34,7 +34,7 @@ describe("rankStreams", () => {
 
 describe("kept copies", () => {
   test("names never leave their folder", async () => {
-    const { safeName } = await import("../src/routes/streams");
+    const { safeName } = await import("../src/domain/safe-name");
     expect(safeName("../../etc/passwd", "x")).not.toContain("/");
     expect(safeName("..", "Untitled")).toBe("Untitled");
     expect(safeName("AC/DC", "x")).toBe("AC DC");

@@ -13,6 +13,7 @@ import {
   syncJobFileFromTransfer,
   type JobFileRecord,
 } from "../db/repositories/job-files";
+import { tidyDownload } from "../services/tidy-download";
 import { getFilename } from "./candidates";
 
 type TransferIndex = Map<string, SlskdTransferFile>;
@@ -93,6 +94,11 @@ function applyTransferToFile(
   return { changed, status };
 }
 
+/** Before the library is scanned, files get a folder that says what they are. */
+async function tidy(jobId: string) {
+  await tidyDownload(jobId).catch((error) => log("warn", "download_not_tidied", { job_id: jobId, error: String(error) }));
+}
+
 export interface SyncedJobSnapshot {
   jobId: string;
   status: JobStatus;
@@ -128,7 +134,10 @@ export async function syncJobFromSlskd(jobId: string): Promise<SyncedJobSnapshot
 
   const downloads = await slskd.getDownloads();
   const index = buildTransferIndex(downloads);
-  return reconcileJob(jobId, index);
+  const before = job.status;
+  const snapshot = reconcileJob(jobId, index);
+  if (before !== "completed" && snapshot?.status === "completed") await tidy(jobId);
+  return snapshot;
 }
 
 /**
@@ -145,6 +154,7 @@ export async function syncActiveJobsFromSlskd(): Promise<number> {
   for (const job of jobs) {
     const snap = reconcileJob(job.id, index);
     if (snap && snap.filesUpdated > 0) updatedJobs++;
+    if (snap?.status === "completed" && job.status !== "completed") await tidy(job.id);
   }
 
   return updatedJobs;

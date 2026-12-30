@@ -6,6 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { loadConfig } from "../config";
 import { judgeStream, rankStreams } from "../domain/stream-match";
+import { safeName } from "../domain/safe-name";
 import { AppError } from "../middleware/errors";
 import * as navidrome from "../services/navidrome";
 
@@ -51,20 +52,6 @@ streamRoutes.post("/streams/judge", async (c) => {
 /** Kept copies stay in one folder of their own, so they are easy to find and replace. */
 export const KEPT_FOLDER = "Kept from streaming";
 const MAX_KEPT_BYTES = 200 * 1024 * 1024;
-
-/** A name that is safe as one folder or file name. */
-export function safeName(input: string, fallback: string): string {
-  const name = input
-    .normalize("NFC")
-    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\.+/, "")
-    .replace(/[. ]+$/, "")
-    .slice(0, 120)
-    .trim();
-  return name || fallback;
-}
 
 function keptRoot(): string {
   const root = loadConfig().LIBRARY_MUSIC_PATH?.trim();
