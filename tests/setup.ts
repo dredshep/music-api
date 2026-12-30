@@ -11,3 +11,10 @@ Object.assign(process.env, {
   NAVIDROME_URL: "http://navidrome.invalid", NAVIDROME_USERNAME: "x", NAVIDROME_PASSWORD: "x",
   SLSKD_URL: "http://slskd.invalid", SLSKD_API_KEY: "x", LISTENBRAINZ_TOKEN: "secret-token",
 });
+
+/**
+ * Tests never reach the internet: whatever they need from it, they stand in for themselves by replacing `fetch`.
+ * Everything else is "not found". It is an answer and not an error, because an error would count as
+ * "MusicBrainz is down", which the app remembers for the tests that follow.
+ */
+globalThis.fetch = (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch;
