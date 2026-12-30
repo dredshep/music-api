@@ -44,12 +44,12 @@ export function betterFolder(remoteFilename: string, artist: string, title: stri
   return [safeName(artist, "Unknown artist"), album, ...(words(last).join() === words(title).join() ? [] : [safeName(last, "_")])];
 }
 
-const onDisk = (name: string) => name.replace(/[:*?"<>|]/g, "_");
+export const onDisk = (name: string) => name.replace(/[:*?"<>|]/g, "_");
 const lookAt = (file: string) => lstat(file).catch(() => null);
 
 type Found = { file: string; name: string };
 /** The file as Soulseek stored it, and the name it should have. A taken name gets a long number at the end. */
-async function find(folder: string, name: string, size: number | null, since: number): Promise<Found | null> {
+export async function findStored(folder: string, name: string, size: number | null, since: number): Promise<Found | null> {
   const fits = async (entry: string) => {
     const stat = await lookAt(path.join(folder, entry));
     return Boolean(stat?.isFile() && stat.ctimeMs >= since && (size === null || stat.size === size));
@@ -75,7 +75,7 @@ export async function tidyDownload(jobId: string): Promise<number> {
     if (!target) continue;
     const parts = file.remote_filename.split(/[\\/]+/).filter((part) => part && part !== "." && part !== "..");
     const [folder, name] = [parts.at(-2)!, parts.at(-1)!];
-    const found = await find(path.join(root, onDisk(folder)), name, file.size, since) ?? await find(path.join(root, folder), name, file.size, since);
+    const found = await findStored(path.join(root, onDisk(folder)), name, file.size, since) ?? await findStored(path.join(root, folder), name, file.size, since);
     if (!found) continue;
     const from = found.file;
     const to = path.resolve(root, ...target, found.name);

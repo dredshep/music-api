@@ -6,6 +6,7 @@ import type {
   SlskdSearchResponseRaw,
   SlskdSearchResponse,
   SlskdDownloadState,
+  SlskdTransferFile,
   SlskdUserDirectory,
   SlskdFile,
 } from "../types/upstream";
@@ -118,12 +119,12 @@ export async function getVersion(): Promise<string> {
   return data?.version ?? "unknown";
 }
 
-export async function startSearch(query: string): Promise<SlskdSearchState> {
+export async function startSearch(query: string, options: { searchTimeout?: number; responseLimit?: number; fileLimit?: number } = {}): Promise<SlskdSearchState> {
   return withSearchStartLock(async () => {
     log("info", "slskd_search_start", { query });
     return slskdFetch<SlskdSearchState>("/searches", {
       method: "POST",
-      body: JSON.stringify({ searchText: query }),
+      body: JSON.stringify({ searchText: query, ...options }),
     });
   });
 }
@@ -381,6 +382,23 @@ export async function cancelTransfer(
     `/transfers/downloads/${encodeURIComponent(username)}/${encodeURIComponent(transferId)}`,
     { method: "DELETE" }
   );
+}
+
+/** Stops the transfer if it still runs, and takes it off the list. */
+export async function removeTransfer(username: string, transferId: string): Promise<void> {
+  const at = `/transfers/downloads/${encodeURIComponent(username)}/${encodeURIComponent(transferId)}`;
+  // slskd only removes what has stopped.
+  await slskdFetch(at, { method: "DELETE" }).catch(() => undefined);
+  await slskdFetch(`${at}?remove=true`, { method: "DELETE" });
+}
+
+export async function getUserDownloads(username: string): Promise<SlskdTransferFile[]> {
+  const user = await slskdFetch<SlskdDownloadState>(`/transfers/downloads/${encodeURIComponent(username)}`);
+  return (user?.directories ?? []).flatMap((directory) => directory.files);
+}
+
+export async function deleteSearch(searchId: string): Promise<void> {
+  await slskdFetch(`/searches/${encodeURIComponent(searchId)}`, { method: "DELETE" });
 }
 
 export async function retryTransfer(

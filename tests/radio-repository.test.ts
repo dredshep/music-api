@@ -18,6 +18,7 @@ import {
   canonicalRadioTrackKey,
   cloneGeneration,
   insertManualGenerationTrack,
+  swapRadioTracks,
   listGenerationRevisions,
   reorderGenerationTracks,
   revertGenerationRevision,
@@ -180,6 +181,14 @@ describe("radio persistence", () => {
     const inserted = insertManualGenerationTrack(generation.id, { position: 1, artist: "B", title: "Inserted" });
     expect(inserted?.tracks[1]?.title).toBe("Inserted");
     expect(inserted?.tracks[1]?.manual).toBe(true);
+
+    const [three, mine, one, two] = inserted!.tracks;
+    const other = { artist: "C", title: "Other", album: null, durationMs: 1000, isrc: null, spotifyId: null, navidromeId: null };
+    const swapped = swapRadioTracks(generation.id, [{ trackId: one!.id, song: other }, { trackId: mine!.id, song: null }, { trackId: three!.id, song: null }]);
+    expect(swapped?.tracks.map((track) => track.title)).toEqual(["Inserted", "Other", "Two"]);
+    expect(swapped?.tracks.map((track) => track.position)).toEqual([0, 1, 2]);
+    expect(swapped?.tracks[1]?.manual).toBe(false);
+    expect(swapped?.tracks[2]?.id).toBe(two!.id);
 
     const restored = revertGenerationRevision(generation.id, reorderRevision!.id);
     expect(restored?.tracks.map((track) => track.title)).toEqual(["One", "Two", "Three"]);

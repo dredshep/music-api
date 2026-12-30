@@ -86,6 +86,9 @@ const managerRadioSpec = {
     "/manager/v1/radio/generations/{id}/tracks": {
       post: { operationId: "insertManagerRadioTrack", summary: "Insert a manual track into a generation", parameters: idParameter, responses: { "201": { description: "Updated generation" } } },
     },
+    "/manager/v1/radio/generations/{id}/swap": {
+      post: { operationId: "swapManagerRadioTracks", summary: "Replace or drop generated tracks that cannot be played", parameters: idParameter, responses: { "200": { description: "Updated generation" } } },
+    },
     "/manager/v1/radio/generations/{id}/tracks/{trackId}/pin": {
       post: { operationId: "pinManagerRadioTrack", summary: "Pin or unpin a generation track", parameters: trackParameters, responses: { "200": { description: "Updated generation" } } },
     },

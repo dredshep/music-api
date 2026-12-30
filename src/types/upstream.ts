@@ -67,6 +67,7 @@ export interface SlskdTransferFile {
   state: string;
   bytesTransferred: number;
   averageSpeed?: number;
+  requestedAt?: string;
   startedAt?: string;
   endedAt?: string;
 }

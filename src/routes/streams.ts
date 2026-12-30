@@ -9,6 +9,7 @@ import { judgeStream, rankStreams } from "../domain/stream-match";
 import { safeName } from "../domain/safe-name";
 import { AppError } from "../middleware/errors";
 import * as navidrome from "../services/navidrome";
+import { fetchSoulseekSong, findSoulseekSong } from "../services/soulseek-stream";
 
 export const streamRoutes = new Hono();
 
@@ -47,6 +48,21 @@ streamRoutes.post("/streams/judge", async (c) => {
   const ranked = rankStreams(candidates, track);
   const rejected = all ? candidates.map((candidate) => judgeStream(candidate, track)).filter((row) => row.verdict === "reject") : [];
   return c.json({ results: [...ranked, ...rejected] });
+});
+
+/** Who on Soulseek shares a song. Remembers them, so that fetching can start at once. */
+streamRoutes.post("/streams/soulseek/find", async (c) => {
+  const parsed = body.shape.wanted.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) throw new AppError("VALIDATION_ERROR", parsed.error.issues.map((issue) => issue.message).join("; "), 400);
+  const { artist, title, album, duration_ms } = parsed.data;
+  return c.json({ song: await findSoulseekSong({ artist, title, album: album || undefined, durationMs: duration_ms || undefined }) });
+});
+
+/** Gets the song from one of them, for the player's cache. */
+streamRoutes.post("/streams/soulseek/fetch/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!/^[0-9a-f]{16}$/.test(id)) throw new AppError("VALIDATION_ERROR", "Unknown song", 400);
+  return c.json(await fetchSoulseekSong(id));
 });
 
 /** Kept copies stay in one folder of their own, so they are easy to find and replace. */

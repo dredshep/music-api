@@ -317,6 +317,26 @@ export function deleteGenerationTrack(generationId: string, trackId: string): bo
   return true;
 }
 
+export type RadioTrackSwap = { trackId: string; song: { canonicalKey: string; artist: string; title: string; album: string | null; durationMs: number | null; isrc: string | null; spotifyId: string | null; navidromeId: string | null } | null };
+/** Other songs in the places of these, or nothing when there is none. The rest keeps its ids, and what the user pinned or added stays. */
+export function swapGenerationTracks(generationId: string, swaps: RadioTrackSwap[]): number {
+  const db = getDb();
+  let changed = 0;
+  db.transaction(() => {
+    const free = db.query<{ id: string }, [string, string]>("SELECT id FROM radio_generation_tracks WHERE generation_id=? AND id=? AND pinned=0 AND manual=0");
+    const put = db.query(`UPDATE radio_generation_tracks SET id=?,canonical_key=?,artist=?,title=?,album=?,duration_ms=?,isrc=?,spotify_id=?,navidrome_id=?,
+      musicbrainz_id=NULL,playback_source=?,availability_status=?,metadata_json=NULL WHERE generation_id=? AND id=?`);
+    for (const { trackId, song } of swaps) {
+      if (!free.get(generationId, trackId)) continue;
+      changed++;
+      if (!song) { deleteGenerationTrack(generationId, trackId); continue; }
+      put.run(`rtrack_${ulid()}`, song.canonicalKey, song.artist, song.title, song.album, song.durationMs, song.isrc, song.spotifyId, song.navidromeId,
+        song.navidromeId ? "navidrome" : song.spotifyId ? "spotify" : null, song.navidromeId ? "local" : song.spotifyId ? "spotify" : "unavailable", generationId, trackId);
+    }
+  })();
+  return changed;
+}
+
 export function addFeedback(input: { scope: "station" | "global"; stationId?: string | null; entityType: "track" | "artist"; entityKey: string; action: RadioFeedbackAction; strength?: number }): RadioFeedbackRow {
   const row: RadioFeedbackRow = {
     id: `rfb_${ulid()}`,

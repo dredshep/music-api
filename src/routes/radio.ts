@@ -7,6 +7,7 @@ import {
   createRadio,
   DEFAULT_RADIO_SETTINGS,
   insertManualGenerationTrack,
+  swapRadioTracks,
   listGenerationRevisions,
   listRadioStations,
   pinGenerationTrack,
@@ -241,6 +242,19 @@ radioRoutes.post("/radio/generations/:id/tracks", async (c) => {
   const generation = insertManualGenerationTrack(c.req.param("id"), body);
   if (!generation) throw new AppError("RADIO_GENERATION_NOT_FOUND", "Radio generation not found", 404);
   return c.json(await finalizeRadioGeneration(generation.id, { resequence: false }), 201);
+});
+
+radioRoutes.post("/radio/generations/:id/swap", async (c) => {
+  const text = (max: number) => z.string().max(max).nullish().transform((value) => value ?? null);
+  const song = z.object({
+    artist: z.string().min(1).max(300), title: z.string().min(1).max(500), album: text(500),
+    durationMs: z.number().int().nonnegative().nullish().transform((value) => value ?? null),
+    spotifyId: text(128), navidromeId: text(128), isrc: text(32),
+  });
+  const { swaps } = z.object({ swaps: z.array(z.object({ trackId: z.string().min(1).max(64), song: song.nullable() })).min(1).max(200) }).parse(await c.req.json());
+  const generation = swapRadioTracks(c.req.param("id"), swaps);
+  if (!generation) throw new AppError("RADIO_GENERATION_NOT_FOUND", "Radio generation not found", 404);
+  return c.json(generation);
 });
 
 radioRoutes.post("/radio/generations/:id/tracks/:trackId/pin", async (c) => {

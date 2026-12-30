@@ -33,6 +33,8 @@ import {
   updateStation,
   updateTrackPin,
   deleteGenerationTrack,
+  swapGenerationTracks,
+  type RadioTrackSwap,
   deleteStation,
   type RadioFeedbackAction,
   type RadioSeedInput,
@@ -964,6 +966,14 @@ export function insertManualGenerationTrack(
   });
   replaceGenerationTracks(generationId, existing);
   getDb().query("UPDATE radio_generations SET requested_length=? WHERE id=?").run(existing.length, generationId);
+  return presentGeneration(generationId);
+}
+
+/** Songs that nobody has make room for others. */
+export function swapRadioTracks(generationId: string, swaps: Array<{ trackId: string; song: Omit<NonNullable<RadioTrackSwap["song"]>, "canonicalKey"> | null }>) {
+  if (!getGeneration(generationId)) return null;
+  snapshotGeneration(generationId, "swap_unplayable");
+  swapGenerationTracks(generationId, swaps.map(({ trackId, song }) => ({ trackId, song: song && { ...song, canonicalKey: canonicalRadioTrackKey(song.artist, song.title) } })));
   return presentGeneration(generationId);
 }
 
