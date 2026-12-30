@@ -30,6 +30,8 @@ import { openapiManagerRoute } from "./routes/openapi-manager";
 import { openapiRadioRoute } from "./routes/openapi-radio";
 import { openapiManagerRadioRoute } from "./routes/openapi-manager-radio";
 import { managerRoutes } from "./routes/manager";
+import { graphRoutes } from "./routes/graph";
+import { streamRoutes } from "./routes/streams";
 import { initDatabase } from "./db/database";
 import { startCleanupTimer } from "./db/cleanup";
 import { warmLibraryDiskUsageCache } from "./services/library-storage";
@@ -47,12 +49,14 @@ app.onError((err, c) => {
 });
 
 app.use("*", failBanMiddleware());
-app.use("*", bodyLimit({
+const smallBodies = bodyLimit({
   // Navidrome match refresh batches contain up to 500 track descriptors. Keep the
   // limit bounded while allowing even long-but-valid metadata fields.
   maxSize: 1024 * 1024,
   onError: (c) => c.json({ error: { code: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 1MB limit", retryable: false } }, 413),
-}));
+});
+// A song to keep is larger. That route has its own limit, behind the login.
+app.use("*", (c, next) => (c.req.path === "/manager/v1/streams/keep" ? next() : smallBodies(c, next)));
 app.use("*", errorHandler());
 
 app.use("/health", publicRateLimit());
@@ -87,6 +91,8 @@ app.use("/manager/v1/*", managerAuthMiddleware());
 app.use("/manager/v1/*", authenticatedRateLimit());
 app.use("/manager/v1/*", loggingMiddleware());
 app.route("/manager/v1", managerRoutes);
+app.route("/manager/v1", graphRoutes);
+app.route("/manager/v1", streamRoutes);
 app.route("/manager/v1", radioRoutes);
 app.route("/manager/v1", radioExternalRoutes);
 app.route("/manager/v1", radioAnalysisRoutes);

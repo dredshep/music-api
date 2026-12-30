@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import * as listenbrainz from "./listenbrainz";
 import * as navidrome from "./navidrome";
 import { expandPositiveRadioFeedback } from "./radio-feedback-expansion";
@@ -15,6 +15,7 @@ import { normalizeForComparison } from "../domain/normalization";
 import { getDb } from "../db/database";
 import {
   addFeedback,
+  deleteFeedback,
   createGeneration,
   createStation,
   DEFAULT_RADIO_SETTINGS,
@@ -186,7 +187,7 @@ async function collectSeedCandidates(
   errors: string[],
 ): Promise<void> {
   const weight = Math.max(0.01, seed.weight);
-  const addLastFm = (track: lastfm.LastFmTrack, provider: string, score = track.match) => upsertCandidate(map, {
+  const addGraph = (track: musicGraph.GraphTrack, provider: string, score = track.match) => upsertCandidate(map, {
     artist: track.artist,
     title: track.name,
     mbid: track.mbid || null,
@@ -195,8 +196,11 @@ async function collectSeedCandidates(
     seedId: seed.id,
     seedScore: weight * Math.max(0.05, score),
     metadata: {
-      lastfmUrl: track.url,
-      lastfmPlaycount: track.playcount > 0 ? track.playcount : undefined,
+      sourceUrl: track.url,
+      playcount: track.playcount > 0 ? track.playcount : undefined,
+      ...(track.album ? { album: track.album } : {}),
+      ...(track.durationMs ? { durationMs: track.durationMs } : {}),
+      ...(track.coverUrl ? { artworkUrl: track.coverUrl } : {}),
     },
   });
 
@@ -211,17 +215,17 @@ async function collectSeedCandidates(
         seedScore: weight,
         familiarity: 1,
       });
-      (await lastfm.getSimilarTracks(seed.artist, seed.title, 60)).forEach((t) => addLastFm(t, "lastfm_similar"));
+      (await musicGraph.getSimilarTracks(seed.artist, seed.title, 60)).forEach((t) => addGraph(t, "lastfm_similar"));
       return;
     }
 
     if (seed.seed_type === "artist" && seed.artist) {
-      (await lastfm.getArtistTopTracks(seed.artist, 25)).forEach((t) => addLastFm(t, "lastfm_artist", Math.max(0.35, t.match)));
-      const similar = await lastfm.getSimilarArtists(seed.artist, 18);
+      (await musicGraph.getArtistTopTracks(seed.artist, 25)).forEach((t) => addGraph(t, "lastfm_artist", Math.max(0.35, t.match)));
+      const similar = await musicGraph.getSimilarArtists(seed.artist, 18);
       for (const artist of similar.slice(0, 12)) {
         try {
-          const tracks = await lastfm.getArtistTopTracks(artist.name, 6);
-          tracks.forEach((t) => addLastFm(t, "lastfm_similar", Math.max(0.05, artist.match * Math.max(0.25, t.match))));
+          const tracks = await musicGraph.getArtistTopTracks(artist.name, 6);
+          tracks.forEach((t) => addGraph(t, "lastfm_similar", Math.max(0.05, artist.match * Math.max(0.25, t.match))));
         } catch { /* provider-level partial failure */ }
       }
       return;
@@ -229,19 +233,19 @@ async function collectSeedCandidates(
 
     if (seed.seed_type === "album" && seed.artist && (seed.title || seed.label)) {
       const album = seed.title || seed.label;
-      const tracks = await lastfm.getAlbumTracks(seed.artist, album);
-      tracks.forEach((t) => addLastFm(t, "lastfm_album", Math.max(0.5, t.match)));
+      const tracks = await musicGraph.getAlbumTracks(seed.artist, album);
+      tracks.forEach((t) => addGraph(t, "lastfm_album", Math.max(0.5, t.match)));
       for (const track of tracks.slice(0, 5)) {
         try {
-          (await lastfm.getSimilarTracks(track.artist, track.name, 12)).forEach((t) => addLastFm(t, "lastfm_similar"));
+          (await musicGraph.getSimilarTracks(track.artist, track.name, 12)).forEach((t) => addGraph(t, "lastfm_similar"));
         } catch { /* provider-level partial failure */ }
       }
       return;
     }
 
     if (seed.seed_type === "genre") {
-      (await lastfm.getTagTopTracks(seed.label, 80)).forEach((t) => {
-        addLastFm(t, "lastfm_tag");
+      (await musicGraph.getTagTopTracks(seed.label, 80)).forEach((t) => {
+        addGraph(t, "lastfm_tag");
         const key = canonicalRadioTrackKey(t.artist, t.name);
         const candidate = map.get(key);
         if (candidate) candidate.metadata.genreSeed = seed.label;
@@ -273,7 +277,7 @@ async function collectSeedCandidates(
       }));
       for (const track of supplied.slice(0, 16)) {
         try {
-          (await lastfm.getSimilarTracks(track.artist, track.title, 8)).forEach((t) => addLastFm(t, "lastfm_similar"));
+          (await musicGraph.getSimilarTracks(track.artist, track.title, 8)).forEach((t) => addGraph(t, "lastfm_similar"));
         } catch { /* provider-level partial failure */ }
       }
     }
@@ -511,7 +515,8 @@ function scoreCandidates(
     const recency = releaseYear ? Math.max(0, Math.min(1, Math.exp(-Math.max(0, currentYear - releaseYear) / 7))) : 0.5;
     const releaseAgeScore = (recency - 0.5) * 2 * settings.releaseAgeBias;
     const genreScore = radioGenreAffinity(candidate.seedScores, seeds) * settings.genreSimilarity * 0.25;
-    const historyTrackPenalty = (history.tracks.get(candidate.key) ?? 0) * settings.repeatStrength * 0.65;
+    // A song the user likes scores 3 to 4. Less than half of that would bring the same favourites back every time.
+    const historyTrackPenalty = (history.tracks.get(candidate.key) ?? 0) * settings.repeatStrength * 2.2;
     const historyArtistPenalty = (history.artists.get(radioArtistCooldownKey(candidate.artist)) ?? 0) * settings.repeatStrength * 0.35;
     const negativeFeedbackPenalty = negativeNeighborhood.get(candidate.key) ?? 0;
     const surprise = seededUnit(randomSeed, candidate.key) * settings.surprise;
@@ -828,6 +833,16 @@ export function recordRadioFeedback(input: {
   action: RadioFeedbackAction;
   strength?: number;
 }) { return addFeedback(input); }
+
+export const removeRadioFeedback = deleteFeedback;
+
+/** Lets an artist back on every station. */
+export function unbanRadioArtist(artist: string): number {
+  const key = radioArtistCooldownKey(artist);
+  const rows = listFeedback().filter((row) => row.action === "ban_artist_global" && radioArtistCooldownKey(row.entity_key) === key);
+  rows.forEach((row) => deleteFeedback(row.id));
+  return rows.length;
+}
 
 export function pinGenerationTrack(generationId: string, trackId: string, pinned: boolean) {
   snapshotGeneration(generationId, pinned ? "pin" : "unpin");

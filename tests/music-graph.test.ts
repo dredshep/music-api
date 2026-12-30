@@ -1,0 +1,103 @@
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+process.env.API_KEY ??= "test-key-test-key-test-key-test-key";
+process.env.DATABASE_PATH = join(mkdtempSync(join(tmpdir(), "music-graph-")), "test.sqlite");
+process.env.NAVIDROME_URL ??= "http://navidrome.invalid";
+process.env.NAVIDROME_USERNAME ??= "x";
+process.env.NAVIDROME_PASSWORD ??= "x";
+process.env.SLSKD_URL ??= "http://slskd.invalid";
+process.env.SLSKD_API_KEY ??= "x";
+process.env.LISTENBRAINZ_TOKEN = "secret-token";
+
+const realFetch = globalThis.fetch;
+type Call = { url: string; auth: string | null };
+let calls: Call[] = [];
+function answer(routes: Array<[string, unknown]>) {
+  calls = [];
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, auth: new Headers(init?.headers).get("authorization") });
+    const hit = routes.find(([part]) => url.includes(part));
+    return hit ? Response.json(hit[1]) : new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+}
+
+let graph: typeof import("../src/services/music-graph");
+beforeAll(async () => {
+  (await import("../src/config")).loadConfig();
+  (await import("../src/db/database")).initDatabase();
+  graph = await import("../src/services/music-graph");
+});
+afterEach(() => { globalThis.fetch = realFetch; });
+
+const A = "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11";
+
+describe("finding a release in the catalogue", () => {
+  test("asks in plain words when the exact search knows nothing, and prefers the album itself", async () => {
+    const row = (id: number, title: string, record_type = "album", name = "Björk") => ({ id, title, record_type, artist: { id: 1, name } });
+    answer([
+      ["album%3A%22", { data: [] }],
+      ["/search/album", { data: [row(1, "Vespertine (Live)"), row(2, "Vespertine", "single"), row(3, "Vespertine"), row(4, "Vespertine", "album", "Somebody Else")] }],
+      ["/album/3", { ...row(3, "Vespertine"), tracks: { data: [] } }],
+    ]);
+    expect((await graph.findCatalogAlbum("Björk", "Vespertine"))?.id).toBe("3");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("remembers that there is nothing", async () => {
+    answer([["/search", { data: [] }]]);
+    expect(await graph.findCatalogTrack("Nobody", "Nothing")).toBeNull();
+    expect(await graph.findCatalogTrack("Nobody", "Nothing")).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("music graph", () => {
+  test("similar artists are ordered, scaled, and exclude the artist", async () => {
+    answer([["similar-artists", [
+      { artist_mbid: "b", name: "Second", score: 50 },
+      { artist_mbid: "c", name: "First", score: 100 },
+      { artist_mbid: A, name: "Portishead", score: 900 },
+    ]]]);
+    const rows = await graph.similarArtistsByMbid(A);
+    expect(rows.map((r) => [r.name, r.match])).toEqual([["First", 1], ["Second", 0.5]]);
+    // The token belongs to ListenBrainz's own address only.
+    expect(calls[0]!.auth).toBeNull();
+    await graph.similarArtistsByMbid(A);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("best-known songs list each song once and leave out live and remixes", async () => {
+    const row = (name: string, listens: number) => ({ recording_mbid: name, recording_name: name, artist_name: "Portishead", total_listen_count: listens, length: 305000 });
+    answer([["top-recordings-for-artist", [row("Roads", 100), row("Roads (live)", 90), row("Glory Box", 80), row("Glory Box (Olde English mix)", 70), row("Roads", 60)]]]);
+    const rows = await graph.topTracksByMbid(A);
+    expect(rows.map((r) => r.name)).toEqual(["Roads", "Glory Box"]);
+    expect(calls[0]!.auth).toBe("Token secret-token");
+  });
+
+  test("names are looked up without version notes and remembered", async () => {
+    let sent: unknown;
+    globalThis.fetch = (async (_: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return Response.json([{ index: 0, recording_mbid: "r1", artist_mbids: ["a1"], recording_name: "Heroes", artist_credit_name: "David Bowie" }]);
+    }) as unknown as typeof fetch;
+    const [found, missing] = await graph.resolveRecordings([{ artist: "David Bowie", title: "Heroes - 2017 Remaster" }, { artist: "Nobody", title: "Nothing" }]);
+    expect(sent).toEqual({ recordings: [{ artist_name: "David Bowie", recording_name: "Heroes" }, { artist_name: "Nobody", recording_name: "Nothing" }] });
+    expect(found?.recordingMbid).toBe("r1");
+    expect(missing).toBeNull();
+  });
+});
+
+describe("catalogue filter words", () => {
+  test("both the current and the older words are accepted", async () => {
+    const { catalogIndexRoutes } = await import("../src/routes/catalog-index");
+    answer([]);
+    for (const word of ["not_found", "missing"]) {
+      const res = await catalogIndexRoutes.request("/catalog/index", { method: "POST", body: JSON.stringify({ classifications: [word] }), headers: { "content-type": "application/json" } });
+      expect(res.status).not.toBe(400);
+    }
+  });
+});

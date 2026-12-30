@@ -6,7 +6,11 @@ import * as slskd from "../services/slskd";
 import {
   getCandidate,
   isCandidateExpired,
+  type CandidateRecord,
 } from "../db/repositories/candidates";
+import { getSearch } from "../db/repositories/searches";
+import { parseMatch } from "../domain/candidate-judging";
+import { acquisitionOfJob, stopAcquisitionOfJob } from "../services/acquisition-service";
 import {
   createJob,
   getJob,
@@ -39,6 +43,13 @@ import {
 import type { FileKind, FileStatus } from "../types/api";
 
 export const downloadRoutes = new Hono();
+
+/** The file the search picked, when this download is for the song it looked for. */
+function chosenFileFor(candidate: CandidateRecord, trackTitle: string): string | null {
+  const search = getSearch(candidate.search_id);
+  if (search?.release_type !== "track" || search.title !== trackTitle) return null;
+  return parseMatch(candidate.raw_json)?.file ?? null;
+}
 
 const enqueueSchema = z.object({
   candidate_id: z.string().min(1).max(100),
@@ -107,7 +118,7 @@ downloadRoutes.post("/downloads", async (c) => {
   }
 
   const filesToDownload = matched_only && track_title
-    ? selectMatchedTrackFiles(storedFiles, track_title)
+    ? selectMatchedTrackFiles(storedFiles, track_title, chosenFileFor(candidate, track_title))
     : selectDownloadFiles(storedFiles);
 
   if (filesToDownload.length === 0) {
@@ -254,6 +265,9 @@ downloadRoutes.get("/downloads", async (c) => {
         failed: stats.failed,
       },
       progress: Math.round(progress * 100) / 100,
+      release_type: job.release_type ?? undefined,
+      format: job.selected_format ?? undefined,
+      acquisition: acquisitionOfJob(job.id) ?? undefined,
       created_at: job.created_at,
       updated_at: job.updated_at,
     };
@@ -411,6 +425,7 @@ async function handleCancel(
   }
 
   updateJobStatus(job.id, "cancelled");
+  stopAcquisitionOfJob(job.id);
 
   return c.json({
     job_id: job.id,

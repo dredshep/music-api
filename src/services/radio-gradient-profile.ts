@@ -1,7 +1,7 @@
 import { getDb } from "../db/database";
 import type { RadioSettings } from "../db/repositories/radio";
 import { normalizeForComparison } from "../domain/normalization";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import type { GradientRecording } from "./radio-gradient-recording-path";
 
 export interface GradientTrackProfile {
@@ -75,7 +75,7 @@ export function gradientProfileFit(
   return clamp(baseFit - hubPenalty, 0, 1);
 }
 
-/** Cached per generation; prior Spotify resolution wins over coarse Last.fm evidence. */
+/** Cached per generation; prior Spotify resolution wins over coarse popularity evidence. */
 export function createGradientTrackProfileResolver() {
   const cache = new Map<string, Promise<GradientTrackProfile>>();
   let degreesLoaded = false;
@@ -107,11 +107,8 @@ export function createGradientTrackProfileResolver() {
         if (fromHistory) fromHistory = { ...fromHistory, graphDegree: degree };
       } catch { /* standalone planner tests and degraded DB state use provider evidence only */ }
       if (fromHistory?.popularity != null && fromHistory.releaseYear != null) return fromHistory;
-      if (!process.env.LASTFM_API_KEY?.trim()) {
-        return fromHistory ?? { popularity: null, releaseYear: null, listeners: null, graphDegree: degree, tags: [], source: "unknown" };
-      }
       try {
-        const profile = await lastfm.getTrackProfile(recording.artist, recording.title);
+        const profile = await musicGraph.getTrackProfile(recording.artist, recording.title);
         return {
           popularity: fromHistory?.popularity ?? normalizeGlobalPopularity(profile.listeners),
           releaseYear: fromHistory?.releaseYear ?? profile.releaseYear,

@@ -1,4 +1,4 @@
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import { normalizeForComparison } from "../domain/normalization";
 import type { GradientRoutePlan, GradientRouteNode } from "./radio-gradient-route";
 
@@ -58,10 +58,10 @@ export async function buildGradientRouteTrackPool(
     const batch = nodes.slice(offset, offset + 4);
     const rows = await Promise.all(batch.map(async (node) => {
       try {
-        const tracks = await lastfm.getArtistTopTracks(node.artist, perNode);
+        const tracks = await musicGraph.getArtistTopTracks(node.artist, perNode);
         return { node, tracks, error: null as string | null };
       } catch (error) {
-        return { node, tracks: [] as lastfm.LastFmTrack[], error: error instanceof Error ? error.message : String(error) };
+        return { node, tracks: [] as musicGraph.GraphTrack[], error: error instanceof Error ? error.message : String(error) };
       }
     }));
     for (const row of rows) {
@@ -93,9 +93,9 @@ export async function buildGradientRouteTrackPool(
       const batch = interior.slice(offset, offset + 3);
       const neighbors = await Promise.all(batch.map(async ({ node, index }) => {
         try {
-          return { node, index, rows: await lastfm.getSimilarArtists(node.artist, 4), error: null as string | null };
+          return { node, index, rows: await musicGraph.getSimilarArtists(node.artist, 4), error: null as string | null };
         } catch (error) {
-          return { node, index, rows: [] as lastfm.LastFmSimilarArtist[], error: error instanceof Error ? error.message : String(error) };
+          return { node, index, rows: [] as musicGraph.GraphSimilarArtist[], error: error instanceof Error ? error.message : String(error) };
         }
       }));
       for (const item of neighbors) {
@@ -104,9 +104,9 @@ export async function buildGradientRouteTrackPool(
         const useful = item.rows.filter((row) => row.match >= 0.08).slice(0, 2);
         const trackRows = await Promise.all(useful.map(async (neighbor, neighborIndex) => {
           try {
-            return { neighbor, neighborIndex, tracks: await lastfm.getArtistTopTracks(neighbor.name, Math.min(7, perNode)), error: null as string | null };
+            return { neighbor, neighborIndex, tracks: await musicGraph.getArtistTopTracks(neighbor.name, Math.min(7, perNode)), error: null as string | null };
           } catch (error) {
-            return { neighbor, neighborIndex, tracks: [] as lastfm.LastFmTrack[], error: error instanceof Error ? error.message : String(error) };
+            return { neighbor, neighborIndex, tracks: [] as musicGraph.GraphTrack[], error: error instanceof Error ? error.message : String(error) };
           }
         }));
         for (const row of trackRows) {

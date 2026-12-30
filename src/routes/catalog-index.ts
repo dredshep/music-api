@@ -15,7 +15,10 @@ import type { LibraryAlbum } from "../services/navidrome";
 export const catalogIndexRoutes = new Hono();
 
 const releaseTypeEnum = z.enum(["Album", "EP", "Single", "Live", "Compilation", "Remix", "Soundtrack", "Other"]);
-const classificationEnum = z.enum(["owned", "uncertain", "missing"]);
+// The older words stay accepted; some callers still send them.
+const classificationEnum = z
+  .enum(["matched", "possible_match", "not_found", "owned", "uncertain", "missing"])
+  .transform((value) => (value === "owned" ? "matched" : value === "uncertain" ? "possible_match" : value === "missing" ? "not_found" : value));
 
 const catalogIndexSchema = z.object({
   q: z.string().max(300).optional(),
@@ -23,7 +26,7 @@ const catalogIndexSchema = z.object({
   artist_names: z.array(z.string().min(1).max(500)).max(1000).optional(),
   release_types: z.array(releaseTypeEnum).max(10).optional().default(["Album", "EP", "Single"]),
   include_compilations: z.boolean().optional().default(false),
-  classifications: z.array(classificationEnum).max(3).optional(),
+  classifications: z.array(classificationEnum).max(6).optional(),
   year_from: z.number().int().min(1000).max(9999).optional(),
   year_to: z.number().int().min(1000).max(9999).optional(),
   sort: z.enum(["release_date_desc", "release_date_asc", "artist", "title", "missing_first"]).optional().default("release_date_desc"),
@@ -114,7 +117,7 @@ catalogIndexRoutes.post("/catalog/index", async (c) => {
     musicbrainz_release_group_id: string;
     type?: string;
     date?: string;
-    classification: "owned" | "uncertain" | "missing";
+    classification: "matched" | "possible_match" | "not_found";
     confidence: number;
     possible_library_match?: string;
     reason?: string;
@@ -125,9 +128,9 @@ catalogIndexRoutes.post("/catalog/index", async (c) => {
     musicbrainz_artist_id: string;
     catalog_checked_at: string | null;
     catalog_releases: number;
-    owned: number;
-    missing: number;
-    uncertain: number;
+    matched: number;
+    not_found: number;
+    possible_match: number;
   }> = [];
 
   for (const artist of artists) {
@@ -143,9 +146,9 @@ catalogIndexRoutes.post("/catalog/index", async (c) => {
       musicbrainz_artist_id: artist.mbid,
       catalog_checked_at: artist.catalog_checked_at,
       catalog_releases: summary.catalogReleases,
-      owned: summary.owned,
-      missing: summary.missing,
-      uncertain: summary.uncertain,
+      matched: summary.matched,
+      not_found: summary.not_found,
+      possible_match: summary.possible_match,
     });
 
     for (const match of matches) {
@@ -170,7 +173,7 @@ catalogIndexRoutes.post("/catalog/index", async (c) => {
     }
   }
 
-  const classificationRank = { missing: 0, uncertain: 1, owned: 2 } as const;
+  const classificationRank = { not_found: 0, possible_match: 1, matched: 2 } as const;
   items.sort((a, b) => {
     switch (input.sort) {
       case "release_date_asc":
@@ -187,7 +190,7 @@ catalogIndexRoutes.post("/catalog/index", async (c) => {
     }
   });
 
-  artistSummaries.sort((a, b) => b.missing - a.missing || a.artist.localeCompare(b.artist));
+  artistSummaries.sort((a, b) => b.not_found - a.not_found || a.artist.localeCompare(b.artist));
   const total = items.length;
   const freshness = getCatalogStats();
 

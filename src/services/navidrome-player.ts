@@ -383,7 +383,10 @@ export async function downloadSong(id: string, range?: string): Promise<Response
 }
 
 export async function coverArt(id: string, size?: number): Promise<Response> {
-  return rawRequest("getCoverArt", { id, size: size ? String(size) : undefined });
+  const response = await rawRequest("getCoverArt", { id, size: size ? String(size) : undefined });
+  // An unknown id comes back as a 200 with an error in it.
+  if (!response.headers.get("content-type")?.startsWith("image/")) throw new AppError("NOT_FOUND", "There is no cover for this id", 404);
+  return response;
 }
 
 export async function scrobble(id: string, timeMs?: number): Promise<void> {

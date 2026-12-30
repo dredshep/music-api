@@ -38,6 +38,7 @@ import {
   selectMatchedTrackFiles,
   type CandidateFile,
 } from "../domain/candidates";
+import { allowedReplacements, parseMatch } from "../domain/candidate-judging";
 import {
   hasSameSourceRetryBudget,
   isSystemicSourceFailure,
@@ -89,6 +90,20 @@ export async function startAcquisition(params: {
 export function getAcquisitionSnapshot(id: string) {
   const acquisition = getAcquisition(id);
   return acquisition ? acquisitionSnapshot(acquisition) : null;
+}
+
+/** The person stopped this download: do not go looking for another source. */
+export function stopAcquisitionOfJob(jobId: string): void {
+  const acquisition = getAcquisitionByJobId(jobId);
+  if (!acquisition || acquisition.status === "completed" || acquisition.status === "failed") return;
+  finishAttempt(jobId, "cancelled", null);
+  updateAcquisitionStatus(acquisition.id, "failed", { error: "cancelled" });
+}
+
+/** What a download is part of: which source this is, and whether there are more to try. */
+export function acquisitionOfJob(jobId: string) {
+  const row = getAcquisitionByJobId(jobId);
+  return row && { id: row.id, status: row.status, current: row.current_job_id === jobId, attempt: row.source_attempts, max_attempts: row.max_source_attempts, error: row.last_error };
 }
 
 /**
@@ -182,10 +197,16 @@ async function advanceAcquisition(acquisitionId: string): Promise<void> {
     return;
   }
 
+  const attempted = parseAttemptedCandidates(acquisition);
+  const pool = getCandidatesBySearch(acquisition.search_id);
+  const original = pool.find((candidate) => candidate.id === attempted[0]);
   const next = selectNextAcquisitionCandidate(
-    getCandidatesBySearch(acquisition.search_id),
-    parseAttemptedCandidates(acquisition),
-    parseBlockedPeers(acquisition)
+    allowedReplacements(pool, parseMatch(original?.raw_json ?? null)?.verdict ?? null),
+    attempted,
+    parseBlockedPeers(acquisition),
+    new Date(),
+    // The next V0 before a 320 from someone faster.
+    (candidate) => parseMatch(candidate.raw_json)?.wish ?? 0
   );
 
   if (!next) {
@@ -215,7 +236,7 @@ async function enqueueCandidateForAcquisition(
     ? JSON.parse(candidate.files_json)
     : [];
   const filesToDownload = acquisition.release_type === "track"
-    ? selectMatchedTrackFiles(storedFiles, acquisition.title)
+    ? selectMatchedTrackFiles(storedFiles, acquisition.title, parseMatch(candidate.raw_json)?.file)
     : selectDownloadFiles(storedFiles);
   if (filesToDownload.length === 0) {
     throw new Error(

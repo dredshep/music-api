@@ -64,7 +64,19 @@ class RateLimitBucket {
 
 const failBucket = new RateLimitBucket(10, 5 * 60_000, 15 * 60_000);
 const publicBucket = new RateLimitBucket(60, 60_000, 60_000);
-const authBucket = new RateLimitBucket(120, 60_000, 30_000);
+// Everything Music Manager asks for arrives from one address, so this is a
+// ceiling against runaway callers rather than a budget for one person's browsing.
+const authBucket = new RateLimitBucket(1200, 60_000, 10_000);
+
+/**
+ * One album grid asks for a hundred covers, and a song is fetched in many
+ * ranges. Counting those would let a page of covers silence the music.
+ */
+const UNCOUNTED_MEDIA = /^\/v1\/player\/(?:cover|stream|download)\//;
+
+export function isUncountedMedia(method: string, path: string): boolean {
+  return (method === "GET" || method === "HEAD") && UNCOUNTED_MEDIA.test(path);
+}
 
 export function recordAuthFailure(ip: string): void {
   failBucket.check(ip);
@@ -101,8 +113,13 @@ export function publicRateLimit(): MiddlewareHandler {
   };
 }
 
+/** Runs after authentication, so only callers with a valid key skip the count. */
 export function authenticatedRateLimit(): MiddlewareHandler {
   return async (c, next) => {
+    if (isUncountedMedia(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
     const ip = getClientIp(c);
     const check = authBucket.check(ip);
     if (!check.allowed) {

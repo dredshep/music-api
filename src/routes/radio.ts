@@ -14,7 +14,9 @@ import {
   presentStation,
   recordRadioFeedback,
   removeGenerationTrack,
+  removeRadioFeedback,
   removeRadioStation,
+  unbanRadioArtist,
   reorderGenerationTracks,
   resolveGenerationTracks,
   revertGenerationRevision,
@@ -263,3 +265,6 @@ radioRoutes.post("/radio/feedback", async (c) => {
   }
   return c.json({ feedback: recordRadioFeedback(input) }, 201);
 });
+
+radioRoutes.delete("/radio/feedback/:id", (c) => c.json({ removed: removeRadioFeedback(c.req.param("id")) }));
+radioRoutes.post("/radio/artists/unban", async (c) => c.json({ removed: unbanRadioArtist(z.object({ artist: z.string().min(1).max(1000) }).parse(await c.req.json()).artist) }));

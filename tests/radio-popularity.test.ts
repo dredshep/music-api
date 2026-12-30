@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { normalizeRadioPopularity } from "../src/services/radio-popularity";
 
 describe("Radio popularity normalization", () => {
-  test("log-scales Last.fm playcounts and leaves unknown popularity neutral", () => {
+  test("log-scales Play counts and leaves unknown popularity neutral", () => {
     const rows = normalizeRadioPopularity([
-      { metadata: { lastfmPlaycount: 100 } },
-      { metadata: { lastfmPlaycount: 10_000 } },
+      { metadata: { playcount: 100 } },
+      { metadata: { playcount: 10_000 } },
       { metadata: {} },
     ]);
 
@@ -17,7 +17,7 @@ describe("Radio popularity normalization", () => {
 
   test("preserves explicit normalized popularity instead of replacing it with similarity-like data", () => {
     const rows = normalizeRadioPopularity([
-      { metadata: { popularity: 0.8, lastfmPlaycount: 1 } },
+      { metadata: { popularity: 0.8, playcount: 1 } },
       { metadata: { popularity: 2 } },
     ]);
     expect(rows[0]!.metadata.popularity).toBe(0.8);

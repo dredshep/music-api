@@ -535,6 +535,11 @@ const spec = {
                     default: false,
                     description: "Force re-fetch from MusicBrainz even if cache is fresh",
                   },
+                  exact_name: {
+                    type: "boolean",
+                    default: false,
+                    description: "Answer 409 AMBIGUOUS_ARTIST with the closest artists when nobody has exactly this name, instead of taking the first",
+                  },
                 },
                 required: ["artist"],
               },
@@ -1184,7 +1189,7 @@ const spec = {
       post: {
         operationId: "generateRecommendations",
         summary: "Generate fresh recommendations",
-        description: "Runs the full recommendation pipeline: fetches seeds from Last.fm, generates candidates from similar artists / ListenBrainz / new releases, canonicalizes via MusicBrainz, filters matched, scores, and persists. Returns generation summary.",
+        description: "Runs the full recommendation pipeline: fetches seeds from ListenBrainz, generates candidates from similar artists / ListenBrainz / new releases, canonicalizes via MusicBrainz, filters matched, scores, and persists. Returns generation summary.",
         requestBody: {
           content: {
             "application/json": {

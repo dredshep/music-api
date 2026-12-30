@@ -1,5 +1,5 @@
 import { getDb } from "../db/database";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 import * as listenbrainz from "./listenbrainz";
 import {
   gradientRecording,
@@ -214,8 +214,8 @@ function lookupDirectEdge(sourceKey: string, targetKey: string): GradientRecordi
   };
 }
 
-async function fetchLastFm(source: GradientRecording, limit: number) {
-  const rows = await lastfm.getSimilarTracks(source.artist, source.title, Math.max(limit, 40));
+async function fetchSimilarTracks(source: GradientRecording, limit: number) {
+  const rows = await musicGraph.getSimilarTracks(source.artist, source.title, Math.max(limit, 40));
   return rows
     .filter((row) => row.artist.trim() && row.name.trim() && row.match > 0)
     .map((row) => ({
@@ -284,7 +284,7 @@ export function createCachedGradientRecordingProvider(): CachedGradientRecording
     rememberNode(source);
     if (gradientSimilEnabled()) maybeQueueGradientSimilIndex();
     await Promise.all([
-      ensureProvider(source, "lastfm_track", () => fetchLastFm(source, limit)),
+      ensureProvider(source, "lastfm_track", () => fetchSimilarTracks(source, limit)),
       source.mbid
         ? ensureProvider(source, "listenbrainz_similar", () => fetchListenBrainz(source, limit))
         : Promise.resolve(),

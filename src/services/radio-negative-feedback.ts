@@ -1,8 +1,8 @@
 import { getDb } from "../db/database";
 import { normalizeForComparison } from "../domain/normalization";
-import * as lastfm from "./lastfm";
+import * as musicGraph from "./music-graph";
 
-type SimilarTrackProvider = typeof lastfm.getSimilarTracks;
+type SimilarTrackProvider = typeof musicGraph.getSimilarTracks;
 
 interface FeedbackRow {
   entity_key: string;
@@ -21,14 +21,14 @@ function key(artist: string, title: string) {
 
 /**
  * Less Like is intentionally soft: it suppresses the rated track directly via
- * normal feedback scoring, and also applies bounded penalties to its Last.fm
+ * normal feedback scoring, and also applies bounded penalties to its MusicBrainz
  * neighbourhood when those tracks independently enter the candidate pool.
  */
 export async function buildNegativeRadioFeedbackPenalties(
   stationId: string,
   limitFeedbackItems = 8,
   similarPerItem = 24,
-  getSimilarTracks: SimilarTrackProvider = lastfm.getSimilarTracks,
+  getSimilarTracks: SimilarTrackProvider = musicGraph.getSimilarTracks,
 ): Promise<{ penalties: Map<string, number>; errors: string[] }> {
   const db = getDb();
   const feedback = db.query<FeedbackRow, [string, number]>(`SELECT entity_key,strength,station_id

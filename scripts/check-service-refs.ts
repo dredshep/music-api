@@ -20,7 +20,7 @@ const NAMESPACE_MODULES: Array<{ alias: string; file: string }> = [
   { alias: "slskd", file: "src/services/slskd.ts" },
   { alias: "navidrome", file: "src/services/navidrome.ts" },
   { alias: "musicbrainz", file: "src/services/musicbrainz.ts" },
-  { alias: "lastfm", file: "src/services/lastfm.ts" },
+  { alias: "musicGraph", file: "src/services/music-graph.ts" },
   { alias: "listenbrainz", file: "src/services/listenbrainz.ts" },
   { alias: "lrclib", file: "src/services/lrclib.ts" },
 ];

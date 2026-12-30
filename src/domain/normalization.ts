@@ -157,11 +157,15 @@ export function computeSemanticFingerprint(
   artist: string,
   title: string,
   releaseType?: string,
+  durationMs?: number,
+  format?: string,
 ): string {
   const normArtist = normalizeForFingerprint(artist);
   const normTitle = normalizeForFingerprint(title);
   const normType = (releaseType ?? "album").toLowerCase().trim();
-  return `${normArtist}\0${normTitle}\0${normType}`;
+  // The album version and the radio edit of one song are different searches.
+  const length = normType === "track" && durationMs ? `\0${Math.round(durationMs / 1000)}s` : "";
+  return `${normArtist}\0${normTitle}\0${normType}${length}${format ? `\0${format}` : ""}`;
 }
 
 /**

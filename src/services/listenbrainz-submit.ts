@@ -1,5 +1,6 @@
 import { getConfig } from "../config";
 import { AppError } from "../middleware/errors";
+import { askMetaBrainz } from "./metabrainz";
 
 export type ListenBrainzListen = {
   artist: string;
@@ -23,7 +24,7 @@ export async function submitSingleListen(listen: ListenBrainzListen): Promise<bo
   if (listen.album) additionalInfo.release_name = listen.album;
   if (listen.recordingMbid) additionalInfo.recording_mbid = listen.recordingMbid;
 
-  const response = await fetch("https://api.listenbrainz.org/1/submit-listens", {
+  const response = await askMetaBrainz("https://api.listenbrainz.org/1/submit-listens", {
     method: "POST",
     headers: {
       Authorization: `Token ${token}`,

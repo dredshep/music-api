@@ -59,7 +59,9 @@ export function selectNextAcquisitionCandidate<T extends AcquisitionPolicyCandid
   candidates: T[],
   attemptedCandidateIds: Iterable<string>,
   blockedPeers: Iterable<string>,
-  now = new Date()
+  now = new Date(),
+  /** What counts before the score. */
+  wish: (candidate: T) => number = () => 0
 ): T | null {
   const attempted = new Set(attemptedCandidateIds);
   const blocked = new Set([...blockedPeers].map((peer) => peer.toLowerCase()));
@@ -70,6 +72,6 @@ export function selectNextAcquisitionCandidate<T extends AcquisitionPolicyCandid
       .filter((candidate) => !blocked.has(candidate.peer.toLowerCase()))
       .filter((candidate) => candidate.files_json != null)
       .filter((candidate) => new Date(candidate.expires_at).getTime() > now.getTime())
-      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0] ?? null
+      .sort((a, b) => wish(b) - wish(a) || (b.score ?? 0) - (a.score ?? 0))[0] ?? null
   );
 }

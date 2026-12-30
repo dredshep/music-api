@@ -1,4 +1,5 @@
 import { artistMatch, titleMatch } from "./normalization";
+import { judgeTrackFile } from "./version-match";
 import type { LibrarySong } from "../services/navidrome";
 
 export type NavidromeMatchStatus = "matched" | "possible_match" | "not_found";
@@ -66,6 +67,35 @@ function scoreSong(query: NavidromeMatchQuery, song: LibrarySong): NavidromeMatc
   // a matched result just because duration/album happen to line up.
   if (!title.match) score = Math.min(score, 0.79);
   if (!artist.match) score = Math.min(score, 0.84);
+
+  // "Heroes - 2017 Remaster" and "Heroes" are the same song; "Heroes (Live)" is
+  // not. The rules that judge shared files know the difference.
+  const flat = (text: string) => text.replace(/[\\/]+/g, " ");
+  const judged = judgeTrackFile(
+    {
+      filename: `${flat(song.artist) || "unknown"}/${flat(song.album) || "unknown"}/${flat(song.title)}.flac`,
+      size: 0,
+      extension: ".flac",
+      ...(song.duration > 0 ? { lengthSeconds: song.duration } : {}),
+    },
+    query
+  );
+  const why = judged.reasons[0] ?? "";
+  if (judged.verdict !== "reject") {
+    const byArtist = artist.match && !judged.reasons.includes("artist:not_in_path");
+    const close = judged.durationDiffSeconds !== null && judged.durationDiffSeconds <= 3;
+    if (byArtist && close) {
+      score = Math.max(score, 0.95);
+      reasons.push("same_recording");
+    } else if (byArtist && judged.durationDiffSeconds !== null) {
+      score = Math.max(score, 0.9);
+      reasons.push("same_song");
+    }
+  } else if (/^(version|missing|folder):/.test(why)) {
+    // Same name, other recording: worth showing, never worth playing instead.
+    score = Math.min(score, 0.8);
+    reasons.push(why);
+  }
 
   const confidence = Math.max(0, Math.min(1, score));
   return {

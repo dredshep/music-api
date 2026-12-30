@@ -1,6 +1,7 @@
 import { getDb } from "../database";
 import { ulid } from "ulid";
 import type { SearchCollectionDiagnostics } from "../../services/slskd";
+import type { Wanted } from "../../domain/candidate-judging";
 import {
   computeSemanticFingerprint,
   normalizeForComparison,
@@ -52,6 +53,7 @@ export interface CreateSearchParams {
   preferredFormats?: string[];
   preferLrc?: boolean;
   maxCandidates?: number;
+  wanted?: Wanted;
 }
 
 export function findSearchByFingerprint(fingerprint: string): SearchRecord | null {
@@ -78,7 +80,7 @@ export function createSearch(params: CreateSearchParams): SearchRecord {
   const expiresAt = new Date(now.getTime() + params.ttlMinutes * 60 * 1000);
 
   const releaseType = params.releaseType ?? "album";
-  const fingerprint = computeSemanticFingerprint(params.artist, params.title, releaseType);
+  const fingerprint = computeSemanticFingerprint(params.artist, params.title, releaseType, params.wanted?.durationMs, params.wanted?.format);
   const normalizedArtist = normalizeForComparison(params.artist);
   const normalizedTitle = normalizeForComparison(params.title);
 
@@ -97,6 +99,7 @@ export function createSearch(params: CreateSearchParams): SearchRecord {
       prefer_lrc: params.preferLrc ?? true,
       max_candidates: params.maxCandidates ?? 10,
       release_type: releaseType,
+      ...(params.wanted ? { wanted: params.wanted } : {}),
     }),
     preferred_formats_json: params.preferredFormats
       ? JSON.stringify(params.preferredFormats)

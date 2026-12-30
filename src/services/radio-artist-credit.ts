@@ -1,7 +1,7 @@
 import { normalizeForComparison } from "../domain/normalization";
 
 /**
- * Split common joined-credit spellings used by Last.fm/MusicBrainz into the
+ * Split common joined-credit spellings used by MusicBrainz into the
  * individual artist names providers may expose separately.
  */
 export function splitRadioArtistCredit(value: string) {

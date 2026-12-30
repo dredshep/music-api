@@ -28,9 +28,10 @@ import {
   upsertSearchVariant,
   getVariantsForSearch,
   markVariantMissing,
-  findVariantByQueryFingerprint,
 } from "../db/repositories/search-variants";
 import * as slskd from "./slskd";
+import type { Wanted } from "../domain/candidate-judging";
+import { parseTitle, trackQueries } from "../domain/version-match";
 
 export interface SemanticSearchParams {
   artist: string;
@@ -40,6 +41,8 @@ export interface SemanticSearchParams {
   preferLrc: boolean;
   maxCandidates: number;
   forceNew?: boolean;
+  /** Known facts about the music; decides the queries and the matching. */
+  wanted?: Wanted;
 }
 
 export interface SemanticSearchResult {
@@ -59,8 +62,8 @@ const inFlightSemanticSearches = new Map<string, Promise<SemanticSearchResult>>(
 
 /**
  * Core entrypoint: find or create a semantic search, reusing existing
- * slskd searches wherever possible. Explicit forceNew requests intentionally
- * bypass reuse/adoption and always create fresh slskd search variants.
+ * slskd searches wherever possible. forceNew judges the answers again, but
+ * even then the same words go to Soulseek only once in SAME_SEARCH_MS.
  */
 export async function getOrCreateSemanticSearch(
   params: SemanticSearchParams
@@ -68,7 +71,9 @@ export async function getOrCreateSemanticSearch(
   const fingerprint = computeSemanticFingerprint(
     params.artist,
     params.title,
-    params.releaseType
+    params.releaseType,
+    params.wanted?.durationMs,
+    params.wanted?.format
   );
 
   if (params.forceNew) {
@@ -103,7 +108,8 @@ async function getOrCreateSemanticSearchUnlocked(
 
   if (!params.forceNew) {
     const existing = findSearchByFingerprint(fingerprint);
-    if (existing) {
+    // An old one names people who are long gone.
+    if (existing && Date.now() - Date.parse(existing.created_at) < slskd.SAME_SEARCH_MS) {
       log("info", "semantic_search_reused", {
         search_id: existing.id,
         fingerprint,
@@ -123,11 +129,7 @@ async function getOrCreateSemanticSearchUnlocked(
     }
   }
 
-  const queries = generateSearchQueries(
-    params.artist,
-    params.title,
-    params.preferredFormats
-  );
+  const queries = generateSearchQueries(params);
 
   let adoptedCount = 0;
   let createdCount = 0;
@@ -144,6 +146,7 @@ async function getOrCreateSemanticSearchUnlocked(
     preferredFormats: params.preferredFormats,
     preferLrc: params.preferLrc,
     maxCandidates: params.maxCandidates,
+    wanted: params.wanted,
   });
 
   for (const query of queries) {
@@ -151,26 +154,7 @@ async function getOrCreateSemanticSearchUnlocked(
     if (coveredFingerprints.has(qfp)) continue;
     coveredFingerprints.add(qfp);
 
-    if (params.forceNew) {
-      const slskdSearch = await slskd.startSearch(query);
-      upsertSearchVariant({
-        semanticSearchId: searchRecord.id,
-        query,
-        queryFingerprint: qfp,
-        slskdSearchId: slskdSearch.id,
-      });
-      slskdSearchIds.push(slskdSearch.id);
-      createdCount++;
-      continue;
-    }
-
-    const { search: slskdSearch, reused } = await slskd.findOrStartSearch(
-      query,
-      (fp) => {
-        const variant = findVariantByQueryFingerprint(fp);
-        return variant ? { slskdSearchId: variant.slskd_search_id } : null;
-      }
-    );
+    const { search: slskdSearch, reused } = await slskd.findOrStartSearch(query);
     upsertSearchVariant({
       semanticSearchId: searchRecord.id,
       query,
@@ -263,11 +247,7 @@ async function reconcileSearchVariants(
     }
   }
 
-  const queries = generateSearchQueries(
-    params.artist,
-    params.title,
-    params.preferredFormats
-  );
+  const queries = generateSearchQueries(params);
 
   const missingQueries = queries.filter(
     (q) => !activeFingerprints.has(queryFingerprint(q))
@@ -278,13 +258,7 @@ async function reconcileSearchVariants(
       const qfp = queryFingerprint(query);
       if (activeFingerprints.has(qfp)) continue;
 
-      const { search: slskdSearch, reused } = await slskd.findOrStartSearch(
-        query,
-        (fp) => {
-          const variant = findVariantByQueryFingerprint(fp);
-          return variant ? { slskdSearchId: variant.slskd_search_id } : null;
-        }
-      );
+      const { search: slskdSearch, reused } = await slskd.findOrStartSearch(query);
       upsertSearchVariant({
         semanticSearchId: search.id,
         query,
@@ -315,16 +289,18 @@ function queryFingerprint(query: string): string {
     .trim();
 }
 
-function generateSearchQueries(
-  artist: string,
-  title: string,
-  preferredFormats: string[]
-): string[] {
-  const raw = [
-    `${artist} ${title}`,
-    `${artist} - ${title}`,
-    ...(preferredFormats[0] ? [`${artist} ${title} ${preferredFormats[0]}`] : []),
-  ];
+export function generateSearchQueries(params: Pick<SemanticSearchParams, "artist" | "title" | "releaseType" | "preferredFormats" | "wanted">): string[] {
+  const { artist, preferredFormats } = params;
+  // Every word has to be in someone's folder name, so "(2011 Remaster)" or
+  // "(Deluxe Edition)" would hide most copies of the same music.
+  const title = parseTitle(params.title).core;
+  const raw = params.releaseType === "track"
+    ? trackQueries({ artist, title: params.title, album: params.wanted?.album, format: params.wanted?.format })
+    : [
+        `${artist} ${title}`,
+        ...(preferredFormats[0] ? [`${artist} ${title} ${preferredFormats[0]}`] : []),
+        ...(title !== params.title ? [`${artist} ${params.title}`] : []),
+      ];
 
   const seen = new Set<string>();
   const unique: string[] = [];

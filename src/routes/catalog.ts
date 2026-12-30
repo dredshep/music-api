@@ -13,6 +13,7 @@ import {
   type CatalogEntry,
 } from "../domain/catalog";
 import { artistMatch } from "../domain/normalization";
+import { fold } from "../domain/version-match";
 import { addAliases, clearAliasesForArtist } from "../db/repositories/aliases";
 import {
   getCatalogArtist,
@@ -44,6 +45,8 @@ const missingCatalogSchema = z.object({
     .default(["Album", "EP", "Single"]),
   include_compilations: z.boolean().optional().default(false),
   force_refresh: z.boolean().optional().default(false),
+  /** Answer 409 with the closest artists when nobody has exactly this name, instead of taking the first. */
+  exact_name: z.boolean().optional().default(false),
 });
 
 const libraryMissingSchema = z.object({
@@ -72,7 +75,7 @@ catalogRoutes.post("/catalog/missing", async (c) => {
     );
   }
 
-  const { artist, musicbrainz_id, release_types, include_compilations, force_refresh } =
+  const { artist, musicbrainz_id, release_types, include_compilations, force_refresh, exact_name } =
     parsed.data;
   const config = getConfig();
 
@@ -87,7 +90,10 @@ catalogRoutes.post("/catalog/missing", async (c) => {
   if (!artistMbid) {
     // Try exact case-insensitive cached lookup first
     const cached = findUniqueCatalogArtistByName(artist);
-    if (cached) {
+    // Someone who can choose sees everyone with the name, also after picking the wrong one once.
+    // The saved artist only steps in when MusicBrainz does not answer.
+    const choosing = exact_name && (!cached || await musicbrainz.searchArtist(artist, 5).then((all) => all.length > 0, () => false));
+    if (cached && !choosing) {
       artistMbid = cached.mbid;
       artistName = cached.name;
       log("info", "catalog_artist_from_cache", { artist, mbid: cached.mbid });
@@ -102,18 +108,22 @@ catalogRoutes.post("/catalog/missing", async (c) => {
         );
       }
 
-      const highConfidence = searchResults.filter(
-        (r) => r.name.toLowerCase() === artist.toLowerCase()
-      );
+      // "Bjork" is Björk, but only where the caller can be asked when it is not.
+      const sameName = exact_name
+        ? (name: string) => fold(name) === fold(artist)
+        : (name: string) => name.toLowerCase() === artist.toLowerCase();
+      const highConfidence = searchResults.filter((r) => sameName(r.name));
+      const nobody = exact_name && highConfidence.length === 0;
 
-      if (highConfidence.length > 1) {
+      if (highConfidence.length > 1 || nobody) {
         throw new AppError(
           "AMBIGUOUS_ARTIST",
-          "Multiple MusicBrainz artists match this name.",
+          nobody ? "No MusicBrainz artist has exactly this name." : "Multiple MusicBrainz artists match this name.",
           409,
           false,
           {
-            artists: highConfidence.slice(0, 5).map((a) => ({
+            exact: !nobody,
+            artists: (nobody ? searchResults : highConfidence).slice(0, 5).map((a) => ({
               name: a.name,
               musicbrainz_id: a.id,
               disambiguation: a.disambiguation,

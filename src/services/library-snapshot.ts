@@ -3,6 +3,7 @@ import { getConfig } from "../config";
 import { getDb } from "../db/database";
 import { extractEditionInfo, normalizeForComparison } from "../domain/normalization";
 import { matchLibraryTrack } from "../domain/navidrome-matching";
+import { fold, parseTitle } from "../domain/version-match";
 import * as navidromePlayer from "./navidrome-player";
 import type { LibrarySong } from "./navidrome";
 
@@ -146,6 +147,8 @@ export class NavidromeMatchIndex {
   private readonly exact = new Map<string, IndexedSong[]>();
   private readonly base = new Map<string, IndexedSong[]>();
   private readonly fuzzy = new Map<string, IndexedSong[]>();
+  /** By the song's own name, without version notes. */
+  private readonly core = new Map<string, IndexedSong[]>();
 
   constructor(public readonly version: string, songs: LibrarySong[]) {
     for (const song of songs) {
@@ -156,6 +159,7 @@ export class NavidromeMatchIndex {
       const indexed = { ...song, titleKey, baseTitleKey, fuzzyKeys };
       this.addBounded(this.exact, titleKey, indexed, 500);
       this.addBounded(this.base, baseTitleKey, indexed, 500);
+      this.addBounded(this.core, fold(parseTitle(song.title).core), indexed, 500);
       for (const key of fuzzyKeys) this.addBounded(this.fuzzy, key, indexed, 120);
     }
   }
@@ -174,6 +178,7 @@ export class NavidromeMatchIndex {
     };
     for (const song of this.exact.get(normalizeForComparison(query.title)) ?? []) add(song);
     for (const song of this.base.get(normalizeForComparison(extractEditionInfo(query.title).baseTitle)) ?? []) add(song);
+    for (const song of this.core.get(fold(parseTitle(query.title).core)) ?? []) add(song);
     const tokens = normalizeForComparison(query.title).replace(/[^\p{L}\p{N}]+/gu, " ").split(/\s+/).filter(Boolean);
     for (const token of tokens) {
       for (const song of this.fuzzy.get(token.slice(0, 3)) ?? []) add(song);

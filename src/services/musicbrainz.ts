@@ -1,6 +1,7 @@
 import { getConfig } from "../config";
 import { log } from "../middleware/logging";
 import { AppError } from "../middleware/errors";
+import { askMetaBrainz } from "./metabrainz";
 import { getCache, setCache } from "../db/repositories/cache";
 import type {
   MBArtist,
@@ -10,8 +11,16 @@ import type {
 } from "../types/upstream";
 
 // Process-wide rate limiter: max 1 request/second
-let lastRequestTime = 0;
 const MIN_REQUEST_INTERVAL_MS = 1100;
+let nextSlot = 0;
+
+/** Give each caller its own second, also when many ask at the same moment. */
+async function waitForSlot(): Promise<void> {
+  const now = Date.now();
+  const slot = Math.max(now, nextSlot);
+  nextSlot = slot + MIN_REQUEST_INTERVAL_MS;
+  if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
+}
 
 const RETRY_DELAY_MS = 3000;
 const ABORT_TIMEOUT_MS = 15000;
@@ -49,7 +58,7 @@ async function singleAttempt(url: string, userAgent: string): Promise<Response> 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ABORT_TIMEOUT_MS);
   try {
-    return await fetch(url, {
+    return await askMetaBrainz(url, {
       headers: { "User-Agent": userAgent, Accept: "application/json" },
       signal: controller.signal,
     });
@@ -76,13 +85,8 @@ async function rateLimitedFetch<T>(
     const config = getConfig();
     let lastError: unknown;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const now = Date.now();
-      const elapsed = now - lastRequestTime;
-      if (elapsed < MIN_REQUEST_INTERVAL_MS) {
-        await new Promise((r) => setTimeout(r, MIN_REQUEST_INTERVAL_MS - elapsed));
-      }
-      lastRequestTime = Date.now();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await waitForSlot();
 
       let res: Response;
       try {
@@ -114,9 +118,10 @@ async function rateLimitedFetch<T>(
 
       if (TRANSIENT_HTTP.has(res.status)) {
         lastError = new Error(`MusicBrainz returned HTTP ${res.status}`);
-        if (attempt === 0) {
+        // "Currently busy, please try again later": so do that, a little later each time.
+        if (attempt < 2) {
           log("warn", "musicbrainz_http_retry", { url, status: res.status });
-          await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+          await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * (attempt + 1)));
           continue;
         }
         break;
@@ -202,7 +207,7 @@ export async function searchArtist(
 ): Promise<MBArtistResult[]> {
   const config = getConfig();
   const url = `${config.MUSICBRAINZ_URL}/artist?query=${encodeURIComponent(query)}&limit=${limit}&fmt=json`;
-  const cacheKey = `mb:artist_search:${query.toLowerCase()}`;
+  const cacheKey = `mb:artist_search:${limit}:${query.toLowerCase()}`;
   const cacheTtl = config.ARTIST_CACHE_DAYS * 24 * 60 * 60 * 1000;
 
   const result = await rateLimitedFetch<MBArtistSearchResult>(
@@ -361,4 +366,62 @@ function mapReleaseGroup(rg: MBReleaseGroup): MBReleaseGroupResult {
     firstReleaseDate: rg["first-release-date"],
     artistCredit,
   };
+}
+// --- Track lists ---
+
+export interface MBReleaseMatch {
+  id: string;
+  title: string;
+  trackCount: number;
+}
+
+/** The plain edition of an album: official, and not a deluxe reissue when avoidable. */
+export async function findRelease(artist: string, title: string): Promise<MBReleaseMatch | null> {
+  const config = getConfig();
+  const clean = (value: string) => value.replace(/["\\]/g, " ").trim();
+  const query = `artist:"${clean(artist)}" AND release:"${clean(title)}" AND status:official`;
+  type Row = { id: string; title: string; score?: number; date?: string; "track-count"?: number; "release-group"?: { "secondary-types"?: string[] } };
+  const data = await rateLimitedFetch<{ releases?: Row[] }>(
+    `${config.MUSICBRAINZ_URL}/release?query=${encodeURIComponent(query)}&limit=40&fmt=json`,
+    `mb:release_search:${artist.toLowerCase()}|${title.toLowerCase()}`,
+    30 * 24 * 60 * 60 * 1000
+  );
+  const wanted = title.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "");
+  const rows = (data.releases ?? []).filter((row) => {
+    const name = row.title.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "");
+    return name === wanted && (row["track-count"] ?? 0) > 0;
+  });
+  if (rows.length === 0) return null;
+  // The track count most editions share is the album; more is bonus material.
+  const counts = new Map<number, number>();
+  for (const row of rows) counts.set(row["track-count"]!, (counts.get(row["track-count"]!) ?? 0) + 1);
+  const usual = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]![0];
+  const best = rows
+    .filter((row) => row["track-count"] === usual)
+    .sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"))[0]!;
+  return { id: best.id, title: best.title, trackCount: usual };
+}
+
+export interface MBTrack {
+  title: string;
+  artist: string;
+  recordingId: string;
+  lengthMs: number | null;
+}
+
+export async function getReleaseTracks(releaseId: string): Promise<MBTrack[]> {
+  const config = getConfig();
+  type Credit = { name?: string; joinphrase?: string };
+  type Track = { title: string; length?: number | null; recording?: { id: string; length?: number | null }; "artist-credit"?: Credit[] };
+  const data = await rateLimitedFetch<{ media?: Array<{ tracks?: Track[] }> }>(
+    `${config.MUSICBRAINZ_URL}/release/${releaseId}?inc=recordings+artist-credits&fmt=json`,
+    `mb:release_tracks:${releaseId}`,
+    90 * 24 * 60 * 60 * 1000
+  );
+  return (data.media ?? []).flatMap((medium) => medium.tracks ?? []).map((track) => ({
+    title: track.title,
+    artist: (track["artist-credit"] ?? []).map((credit) => `${credit.name ?? ""}${credit.joinphrase ?? ""}`).join("").trim(),
+    recordingId: track.recording?.id ?? "",
+    lengthMs: track.length ?? track.recording?.length ?? null,
+  }));
 }
