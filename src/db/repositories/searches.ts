@@ -80,7 +80,7 @@ export function createSearch(params: CreateSearchParams): SearchRecord {
   const expiresAt = new Date(now.getTime() + params.ttlMinutes * 60 * 1000);
 
   const releaseType = params.releaseType ?? "album";
-  const fingerprint = computeSemanticFingerprint(params.artist, params.title, releaseType, params.wanted?.durationMs);
+  const fingerprint = computeSemanticFingerprint(params.artist, params.title, releaseType, params.wanted?.durationMs, params.wanted?.format);
   const normalizedArtist = normalizeForComparison(params.artist);
   const normalizedTitle = normalizeForComparison(params.title);
 

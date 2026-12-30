@@ -57,6 +57,8 @@ const wantedFields = {
     .array(z.object({ title: z.string().min(1).max(500), duration_ms: z.number().int().positive().optional() }))
     .max(200)
     .optional(),
+  /** MP3 first: V0, 320 and so on, and lossless only when there is nothing decent. */
+  format: z.enum(["mp3"]).optional(),
 };
 
 // --- POST /search: start a new search ---
@@ -103,7 +105,7 @@ searchRoutes.post("/search", async (c) => {
       artist,
       title,
       releaseType: release_type,
-      preferredFormats: preferred_formats,
+      preferredFormats: wanted.format === "mp3" ? ["MP3"] : preferred_formats,
       preferLrc: prefer_lrc,
       maxCandidates: max_candidates,
       forceNew: force_new,
@@ -371,7 +373,7 @@ searchRoutes.post("/acquire/preview", async (c) => {
     });
   }
 
-  const preferredFormats: Array<"FLAC" | "MP3"> = ["FLAC", "MP3"];
+  const preferredFormats: Array<"FLAC" | "MP3"> = wanted.format === "mp3" ? ["MP3"] : ["FLAC", "MP3"];
 
   const semantic = await getOrCreateSemanticSearch({
     artist,
@@ -461,6 +463,7 @@ function wantedFrom(input: {
   duration_ms?: number;
   track_count?: number;
   tracks?: Array<{ title: string; duration_ms?: number }>;
+  format?: "mp3";
 }): Wanted {
   return {
     artist: input.artist,
@@ -470,6 +473,7 @@ function wantedFrom(input: {
     ...(input.duration_ms ? { durationMs: input.duration_ms } : {}),
     ...(input.track_count ? { trackCount: input.track_count } : {}),
     ...(input.tracks?.length ? { tracks: input.tracks } : {}),
+    ...(input.format ? { format: input.format } : {}),
   };
 }
 

@@ -73,7 +73,8 @@ export async function getOrCreateSemanticSearch(
     params.artist,
     params.title,
     params.releaseType,
-    params.wanted?.durationMs
+    params.wanted?.durationMs,
+    params.wanted?.format
   );
 
   if (params.forceNew) {
@@ -319,7 +320,7 @@ export function generateSearchQueries(params: Pick<SemanticSearchParams, "artist
   // "(Deluxe Edition)" would hide most copies of the same music.
   const title = parseTitle(params.title).core;
   const raw = params.releaseType === "track"
-    ? trackQueries({ artist, title: params.title, album: params.wanted?.album })
+    ? trackQueries({ artist, title: params.title, album: params.wanted?.album, format: params.wanted?.format })
     : [
         `${artist} ${title}`,
         ...(preferredFormats[0] ? [`${artist} ${title} ${preferredFormats[0]}`] : []),

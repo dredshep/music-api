@@ -32,6 +32,7 @@ export interface WantedTrack {
   title: string;
   album?: string;
   durationMs?: number;
+  format?: "mp3";
 }
 
 export type MatchVerdict = "sure" | "likely" | "reject";
@@ -96,7 +97,7 @@ const NEUTRAL_WORDS = new Set([
   "copy", "no", "nr", "th", "year", "new", "hit", "hits", "best",
 ]);
 
-const LOSSLESS = new Set([".flac", ".alac", ".ape", ".wav", ".aiff", ".aif", ".wv"]);
+export const LOSSLESS = new Set([".flac", ".alac", ".ape", ".wav", ".aiff", ".aif", ".wv"]);
 
 export function fold(input: string): string {
   return input
@@ -236,7 +237,7 @@ export function qualityTier(file: JudgedFile): QualityTier {
   return "low";
 }
 
-const QUALITY_POINTS: Record<QualityTier, number> = { lossless: 30, high: 22, ok: 8, low: 0 };
+export const QUALITY_POINTS: Record<QualityTier, number> = { lossless: 30, high: 22, ok: 8, low: 0 };
 
 /** Seconds of difference that still count as the same recording. */
 const SAME_LENGTH = 3;
@@ -544,7 +545,7 @@ export function trackQueries(wanted: WantedTrack): string[] {
     special = [...tags].map((tag) => (tag === "edit" ? "" : tag)).filter(Boolean).slice(0, 1).join(" ");
   }
   const base = `${simple(artist)} ${song}`.trim();
-  const queries = special ? [`${base} ${special}`, base] : [base, `${base} flac`];
+  const queries = special ? [`${base} ${special}`, base] : [base, `${base} ${wanted.format ?? "flac"}`];
   const album = simple(parseTitle(wanted.album ?? "").core);
   // Some artist names are blocked in Soulseek searches; the album gets around it.
   if (album && fold(album) !== fold(song)) queries.push(`${album} ${song}`);

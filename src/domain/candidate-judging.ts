@@ -3,10 +3,13 @@ import { mergeDiscFolders, type RawCandidate } from "./candidates";
 import {
   judgeRelease,
   judgeTrackFile,
-  effectiveBitrate,
+  LOSSLESS,
+  QUALITY_POINTS,
   type MatchVerdict,
   type JudgedFile,
+  type QualityTier,
 } from "./version-match";
+import { mp3Points, soundOf, type Encoding } from "./mp3-order";
 import type { CandidateFile } from "./candidates";
 
 export interface Wanted {
@@ -17,6 +20,8 @@ export interface Wanted {
   durationMs?: number;
   trackCount?: number;
   tracks?: Array<{ title: string; duration_ms?: number }>;
+  /** MP3 before lossless, for music that is not worth the room. */
+  format?: "mp3";
 }
 
 export interface CandidateMatch {
@@ -29,6 +34,7 @@ export interface CandidateMatch {
   length_diff_s: number | null;
   length_s: number | null;
   bitrate_kbps: number | null;
+  encoding: Encoding | null;
   matched_tracks: number | null;
 }
 
@@ -55,11 +61,18 @@ function peerPoints(raw: RawCandidate): number {
   return points;
 }
 
+/** Swaps the points for sound quality, so that everything else counts as before. */
+function forMp3(fit: number, reasons: string[], files: JudgedFile[], path: string): number {
+  const tier = reasons.find((reason) => reason.startsWith("quality:"))?.slice(8) as QualityTier | undefined;
+  return tier ? Math.max(1, fit - QUALITY_POINTS[tier] + mp3Points(files, soundOf(files, path))) : fit;
+}
+
 function judgeForTrack(raw: RawCandidate, wanted: Wanted): CandidateMatch {
   let best: { file: CandidateFile; verdict: ReturnType<typeof judgeTrackFile> } | null = null;
   for (const file of raw.files) {
     if (file.kind !== "audio") continue;
     const verdict = judgeTrackFile(judged(file), wanted);
+    if (wanted.format === "mp3") verdict.score = forMp3(verdict.score, verdict.reasons, [judged(file)], file.filename);
     if (
       !best ||
       VERDICT_ORDER[verdict.verdict] > VERDICT_ORDER[best.verdict.verdict] ||
@@ -69,7 +82,7 @@ function judgeForTrack(raw: RawCandidate, wanted: Wanted): CandidateMatch {
     }
   }
   if (!best) {
-    return { verdict: "reject", fit: 0, reasons: ["release:no_audio"], file: null, length_diff_s: null, length_s: null, bitrate_kbps: null, matched_tracks: null };
+    return { verdict: "reject", fit: 0, reasons: ["release:no_audio"], file: null, length_diff_s: null, length_s: null, bitrate_kbps: null, encoding: null, matched_tracks: null };
   }
   return {
     verdict: best.verdict.verdict,
@@ -78,7 +91,7 @@ function judgeForTrack(raw: RawCandidate, wanted: Wanted): CandidateMatch {
     file: best.file.filename,
     length_diff_s: best.verdict.durationDiffSeconds,
     length_s: best.file.lengthSeconds ?? null,
-    bitrate_kbps: effectiveBitrate(judged(best.file)),
+    ...soundOf([judged(best.file)], best.file.filename),
     matched_tracks: null,
   };
 }
@@ -93,12 +106,12 @@ function judgeForRelease(raw: RawCandidate, wanted: Wanted): CandidateMatch {
   });
   return {
     verdict: verdict.verdict,
-    fit: verdict.score,
+    fit: wanted.format === "mp3" ? forMp3(verdict.score, verdict.reasons, audio, raw.directory) : verdict.score,
     reasons: verdict.reasons,
     file: null,
     length_diff_s: null,
     length_s: null,
-    bitrate_kbps: null,
+    ...soundOf(audio, raw.directory),
     matched_tracks: verdict.matchedTracks,
   };
 }
@@ -126,7 +139,12 @@ export function judgeCandidates(raws: RawCandidate[], wanted: Wanted): JudgedCan
 
 export function countSure(raws: RawCandidate[], wanted: Wanted): number {
   let sure = 0;
-  for (const raw of raws) if (judgeCandidate(raw, wanted).match.verdict === "sure") sure += 1;
+  for (const raw of raws) {
+    if (judgeCandidate(raw, wanted).match.verdict !== "sure") continue;
+    // Who wants MP3 has not found it yet when the first answers are all lossless.
+    if (wanted.format === "mp3" && raw.files.some((file) => LOSSLESS.has(file.extension))) continue;
+    sure += 1;
+  }
   return sure;
 }
 

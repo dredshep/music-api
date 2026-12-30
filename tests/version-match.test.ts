@@ -164,3 +164,31 @@ describe("trackQueries", () => {
     expect(trackQueries({ artist: "Darude", title: "Sandstorm - JS16 Remix" })[0]).toBe("Darude Sandstorm js16 remix");
   });
 });
+
+describe("when MP3 is wanted", () => {
+  const folder = (peer: string, ext: string, rates: Array<number | undefined>, size = 30_000_000): RawCandidate => ({
+    peer, directory: `Portishead\\Dummy ${peer}`, uploadSpeed: 2_000_000, freeUploadSlots: true, queueLength: 0,
+    files: rates.map((bitRate, i) => toCandidateFile({ filename: `Portishead\\Dummy ${peer}\\${i + 1} ${i === 0 ? "Roads" : `Song ${i}`}.${ext}`, size, length: i === 0 ? 305 : 200, ...(bitRate ? { bitRate } : {}) })),
+  });
+  const wanted = { artist: "Portishead", title: "Dummy", releaseType: "album", trackCount: 3, tracks: [{ title: "Roads", duration_ms: 305_000 }] };
+  const all = [folder("flac", "flac", [undefined, undefined, undefined]), folder("c", "mp3", [128, 128, 128]), folder("d", "mp3", [192, 192, 192]), folder("a", "mp3", [251, 238, 262]), folder("b", "mp3", [320, 320, 320])];
+
+  test("V0, then 320, then down, and lossless only before the poor ones", () => {
+    const score = new Map(judgeCandidates(all, { ...wanted, format: "mp3" }).map((row) => [row.raw.peer, row.score]));
+    expect([...score].sort((x, y) => y[1] - x[1]).map(([peer]) => peer)).toEqual(["a", "b", "d", "flac", "c"]);
+    expect(judgeCandidates(all, wanted)[0]!.raw.peer).toBe("flac");
+  });
+  test("an album says how it was made", () => {
+    const sound = new Map(judgeCandidates(all, wanted).map((row) => [row.raw.peer, row.match]));
+    expect(sound.get("a")).toMatchObject({ encoding: "V0", bitrate_kbps: 250 });
+    expect(sound.get("b")).toMatchObject({ encoding: "CBR", bitrate_kbps: 320 });
+    expect(sound.get("flac")).toMatchObject({ encoding: null });
+  });
+  test("a rate worked out from the size of the file is not taken for V0", () => {
+    // 326 kbps with the cover inside is still 320, and so on.
+    expect(judgeCandidates([folder("e", "mp3", [undefined], (326_000 * 305) / 8)], { ...wanted, trackCount: 1 })[0]!.match).toMatchObject({ encoding: "CBR", bitrate_kbps: 320 });
+  });
+  test("asks people for MP3", () => {
+    expect(trackQueries({ ...creep, format: "mp3" })).toContain("Radiohead Creep mp3");
+  });
+});
