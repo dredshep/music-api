@@ -28,8 +28,35 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp
+    environment:
+      METABRAINZ_RELAY_DIR: /app/data/relay
     networks:
       - st_net
+
+  # The second way to MusicBrainz and ListenBrainz, over IPv6. See src/ipv6-relay.ts.
+  music-api-relay:
+    image: music-api-music-api
+    container_name: music-api-relay
+    command: ["bun", "run", "src/ipv6-relay.ts"]
+    restart: unless-stopped
+    network_mode: host
+    init: true
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    environment:
+      METABRAINZ_RELAY_DIR: /run/relay
+    volumes:
+      # music-api sees this folder as /app/data/relay. It must belong to 65534.
+      - /home/dd/server/music-api/data/relay:/run/relay
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
 
 networks:
   st_net:

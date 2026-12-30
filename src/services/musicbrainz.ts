@@ -36,7 +36,7 @@ export function getInflightCount(): number {
 
 function isTransientError(err: unknown): boolean {
   if (err instanceof AppError) return false;
-  if (err instanceof DOMException && err.name === "AbortError") return true;
+  if (err instanceof DOMException && (err.name === "AbortError" || err.name === "TimeoutError")) return true;
   if (err instanceof TypeError) return true; // fetch network errors
   if (err instanceof Error) {
     const msg = err.message.toLowerCase();
@@ -55,16 +55,7 @@ function parseRetryAfterMs(header: string | null): number {
 }
 
 async function singleAttempt(url: string, userAgent: string): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ABORT_TIMEOUT_MS);
-  try {
-    return await askMetaBrainz(url, {
-      headers: { "User-Agent": userAgent, Accept: "application/json" },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return askMetaBrainz(url, { headers: { "User-Agent": userAgent, Accept: "application/json" } }, ABORT_TIMEOUT_MS);
 }
 
 async function rateLimitedFetch<T>(

@@ -46,15 +46,12 @@ function requestHeaders(contentType = false) {
 }
 
 async function requestJson<T>(url: URL, input?: { body?: unknown; timeoutMs?: number }): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), input?.timeoutMs ?? 15000);
   try {
     const res = await askMetaBrainz(url.toString(), {
       method: input?.body === undefined ? "GET" : "POST",
       headers: requestHeaders(input?.body !== undefined),
       body: input?.body === undefined ? undefined : JSON.stringify(input.body),
-      signal: controller.signal,
-    });
+    }, input?.timeoutMs);
     if (res.status === 204) return { empty: true } as unknown as T;
     if (res.status === 429) throw new AppError("LISTENBRAINZ_RATE_LIMITED", "ListenBrainz rate limited", 429, true);
     if (!res.ok) {
@@ -66,8 +63,6 @@ async function requestJson<T>(url: URL, input?: { body?: unknown; timeoutMs?: nu
     if (err instanceof AppError) throw err;
     const message = err instanceof Error ? err.message : "ListenBrainz connection failed";
     throw new AppError("LISTENBRAINZ_UNAVAILABLE", message, 502, true);
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

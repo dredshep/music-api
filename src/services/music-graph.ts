@@ -139,8 +139,7 @@ async function askListenBrainz<T>(url: string, body?: unknown): Promise<T> {
             ...(token && url.startsWith(LB) ? { Authorization: `Token ${token}` } : {}),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: AbortSignal.timeout(20_000),
-        });
+        }, 20_000);
       } catch (error) {
         if (error instanceof AppError) throw error;
         if (attempt < 1) continue;
