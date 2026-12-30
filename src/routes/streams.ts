@@ -2,6 +2,7 @@
 import { mkdir, rename, rm, rmdir, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { loadConfig } from "../config";
 import { judgeStream, rankStreams } from "../domain/stream-match";
@@ -78,7 +79,7 @@ const keepQuery = z.object({
   ext: z.enum(["opus", "m4a"]),
 });
 
-streamRoutes.post("/streams/keep", async (c) => {
+streamRoutes.post("/streams/keep", bodyLimit({ maxSize: MAX_KEPT_BYTES, onError: () => { throw new AppError("PAYLOAD_TOO_LARGE", "That song is too large to keep", 413); } }), async (c) => {
   const parsed = keepQuery.safeParse(c.req.query());
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", parsed.error.issues.map((issue) => issue.message).join("; "), 400);
   const { artist, title, album, ext } = parsed.data;

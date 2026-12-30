@@ -49,12 +49,14 @@ app.onError((err, c) => {
 });
 
 app.use("*", failBanMiddleware());
-app.use("*", bodyLimit({
+const smallBodies = bodyLimit({
   // Navidrome match refresh batches contain up to 500 track descriptors. Keep the
   // limit bounded while allowing even long-but-valid metadata fields.
   maxSize: 1024 * 1024,
   onError: (c) => c.json({ error: { code: "PAYLOAD_TOO_LARGE", message: "Request body exceeds 1MB limit", retryable: false } }, 413),
-}));
+});
+// A song to keep is larger. That route has its own limit, behind the login.
+app.use("*", (c, next) => (c.req.path === "/manager/v1/streams/keep" ? next() : smallBodies(c, next)));
 app.use("*", errorHandler());
 
 app.use("/health", publicRateLimit());
