@@ -177,6 +177,8 @@ async function askDeezer<T>(path: string): Promise<T> {
         pausedUntil.deezer = Date.now() + 5200;
         continue;
       }
+      // "No data": there is no such album, or this artist has no playlists.
+      if (data?.error?.code === 800) throw new AppError("CATALOG_NOTHING", data.error.message ?? "Deezer has nothing there", 404);
       if (!res.ok || !data || data.error) {
         throw new AppError("CATALOG_UNAVAILABLE", data?.error?.message ?? `Deezer returned ${res.status}`, 502, true);
       }
@@ -464,6 +466,84 @@ export async function artistReleases(mbid: string): Promise<GraphRelease[]> {
     const list = out.length > 0 ? out : [...byId.values()].filter((row) => row.title);
     return list.sort((a, b) => b.listenCount - a.listenCount);
   }, (value) => value.length === 0);
+}
+
+/** A compilation, soundtrack or DJ mix that is not by the artist, but has a song of theirs. */
+export interface GraphAppearance {
+  releaseMbid: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  types: string[];
+  coverUrl: string | null;
+  listenCount: number;
+}
+
+const frontCover = (releaseMbid: string) => `https://coverartarchive.org/release/${releaseMbid}/front-250`;
+const VARIOUS = /^(various|verschiedene|varios|divers|vari)\b/i;
+
+/** What an artist can be heard on together with others, most played first. */
+export async function artistAppearances(mbid: string): Promise<GraphAppearance[]> {
+  return remember(`appears2:${mbid}`, 45 * DAY, async () => {
+    const all = await musicbrainz.releasesWithSongBy(mbid);
+    // One edition of each, and the one with a picture when there is one.
+    const groups = new Map<string, musicbrainz.MBAppearance>();
+    for (const row of all) {
+      // A song on somebody's best-of is a guest part, no compilation to look through.
+      if (!VARIOUS.test(row.artist) && !row.types.includes("DJ-mix")) continue;
+      const known = groups.get(row.groupId);
+      if (!known || (row.hasFront && !known.hasFront)) groups.set(row.groupId, row);
+    }
+    if (!groups.size) return [];
+    type Heard = { release_group_mbid: string; total_listen_count?: number | null };
+    const heard = await askListenBrainz<Heard[]>(`${LB}/popularity/release-group`, { release_group_mbids: [...groups.keys()] }).catch(() => [] as Heard[]);
+    const plays = new Map((heard ?? []).map((row) => [row.release_group_mbid, row.total_listen_count ?? 0]));
+    return [...groups.values()].map((row): GraphAppearance => ({
+      releaseMbid: row.releaseId,
+      title: row.title,
+      artist: row.artist,
+      date: row.date,
+      types: row.types,
+      coverUrl: row.hasFront ? frontCover(row.releaseId) : null,
+      listenCount: plays.get(row.groupId) ?? 0,
+    })).sort((a, b) => Number(Boolean(b.coverUrl)) - Number(Boolean(a.coverUrl)) || b.listenCount - a.listenCount);
+  }, (value) => value.length === 0);
+}
+
+export interface GraphReleaseWithSongs {
+  mbid: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  label: string | null;
+  types: string[];
+  coverUrl: string | null;
+  tracks: GraphTrack[];
+}
+
+/** One release with its songs, by its MusicBrainz ID. */
+export async function releaseWithSongs(mbid: string): Promise<GraphReleaseWithSongs | null> {
+  return remember(`release:${mbid}`, 90 * DAY, async () => {
+    const release = await musicbrainz.getRelease(mbid);
+    if (!release) return null;
+    const coverUrl = release.hasFront ? frontCover(mbid) : null;
+    return {
+      mbid, title: release.title, artist: release.artist, date: release.date, label: release.label, types: release.types, coverUrl,
+      tracks: release.tracks.map((track, index): GraphTrack => ({
+        name: track.title,
+        artist: track.artist || release.artist,
+        artistMbid: "",
+        mbid: track.recordingId,
+        url: `https://musicbrainz.org/recording/${track.recordingId}`,
+        match: 0,
+        playcount: 0,
+        rank: index + 1,
+        album: release.title,
+        ...(track.lengthMs ? { durationMs: track.lengthMs } : {}),
+        ...(coverUrl ? { coverUrl } : {}),
+      })),
+    };
+  }, (value) => value === null);
 }
 
 // --- Songs -------------------------------------------------------------------
@@ -824,6 +904,47 @@ export async function playlistsCalled(name: string, limit = 8): Promise<CatalogP
     }));
     return lists.filter((list) => list.tracks.length);
   }, (value) => value.length === 0);
+}
+
+/** A playlist somebody shares, without its songs. */
+export interface CatalogListCard { id: string; title: string; by: string; coverUrl: string | null; trackCount: number | null }
+export interface CatalogList extends CatalogListCard { description: string; fans: number; tracks: CatalogTrack[] }
+
+type DzPlaylist = {
+  id: number; title: string; description?: string; nb_tracks?: number; fans?: number; public?: boolean; picture_medium?: string;
+  user?: { name?: string }; creator?: { name?: string }; tracks?: { data?: DzTrack[] };
+};
+const toList = (row: DzPlaylist): CatalogListCard => ({
+  id: String(row.id), title: row.title.trim(), by: row.creator?.name ?? row.user?.name ?? "", coverUrl: photo(row.picture_medium), trackCount: row.nb_tracks ?? null,
+});
+const nothing = (error: unknown) => { if (error instanceof AppError && error.code === "CATALOG_NOTHING") return null; throw error; };
+
+/** Playlists that have a song of this artist. */
+export async function catalogArtistPlaylists(id: string): Promise<CatalogListCard[]> {
+  return remember(`dz-artist-lists:${id}`, 7 * DAY, async () => {
+    const found = await askDeezer<{ data?: DzPlaylist[] }>(`/artist/${id}/playlists?limit=40`).catch(nothing);
+    return (found?.data ?? []).filter((row) => row.title?.trim()).map(toList);
+  }, (value) => value.length === 0);
+}
+
+/** Playlists by name, to show as cards. */
+export async function searchPlaylists(query: string, limit = 18): Promise<CatalogListCard[]> {
+  const q = query.trim().replace(/\s+/g, " ").slice(0, 200);
+  return remember(`dz-list-cards:${q.toLowerCase()}:${limit}`, 3 * DAY, async () => {
+    const found = await askDeezer<{ data?: DzPlaylist[] }>(`/search/playlist?q=${encodeURIComponent(q)}&limit=${limit * 2}`).catch(nothing);
+    // Fewer than five songs is somebody's try-out.
+    return (found?.data ?? []).filter((row) => row.title?.trim() && (row.nb_tracks ?? 0) >= 5).slice(0, limit).map(toList);
+  }, (value) => value.length === 0);
+}
+
+/** One shared playlist with its songs. */
+export async function catalogPlaylist(id: string): Promise<CatalogList | null> {
+  return remember(`dz-list:${id}`, DAY, async () => {
+    const row = await askDeezer<DzPlaylist>(`/playlist/${id}`).catch(nothing);
+    if (!row) return null;
+    const tracks = (row.tracks?.data ?? []).filter((track) => track.artist?.name).map((track) => toTrack(track));
+    return { ...toList(row), description: row.description?.trim() ?? "", fans: row.fans ?? 0, tracks };
+  }, (value) => value === null);
 }
 
 /** Deezer's page for an artist name. Only an exact name counts. */

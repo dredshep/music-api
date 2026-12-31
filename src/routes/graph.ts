@@ -59,6 +59,19 @@ graphRoutes.get("/graph/artists/:mbid/releases", async (c) => {
   return c.json({ releases: await musicGraph.artistReleases(valid(mbid, c.req.param("mbid"))) });
 });
 
+/** Compilations, soundtracks and DJ mixes that have a song of theirs. */
+graphRoutes.get("/graph/artists/:mbid/appearances", async (c) => {
+  return c.json({ releases: await musicGraph.artistAppearances(valid(mbid, c.req.param("mbid"))) });
+});
+
+graphRoutes.get("/graph/releases/fresh", async (c) => {
+  return c.json({ releases: await musicGraph.freshReleases(count(14, 90).parse(c.req.query("days"))) });
+});
+
+graphRoutes.get("/graph/releases/:mbid", async (c) => {
+  return c.json({ release: await musicGraph.releaseWithSongs(valid(mbid, c.req.param("mbid"))) });
+});
+
 graphRoutes.get("/graph/tracks/similar", async (c) => {
   const query = valid(z.object({ artist: z.string().min(1).max(500), title: z.string().min(1).max(500), limit: count(40, 60) }), c.req.query());
   return c.json({ tracks: await musicGraph.getSimilarTracks(query.artist, query.title, query.limit) });
@@ -72,10 +85,6 @@ graphRoutes.get("/graph/tags/:tag/tracks", async (c) => {
     count: count(80, 200),
   }), c.req.query());
   return c.json({ tracks: await musicGraph.tagTracks(tag, query) });
-});
-
-graphRoutes.get("/graph/releases/fresh", async (c) => {
-  return c.json({ releases: await musicGraph.freshReleases(count(14, 90).parse(c.req.query("days"))) });
 });
 
 /** An album's own track list with lengths, used to check downloads against. */
@@ -92,6 +101,19 @@ graphRoutes.get("/catalogue/search", async (c) => {
 
 graphRoutes.get("/catalogue/playlists", async (c) => {
   return c.json({ playlists: await musicGraph.playlistsCalled(valid(z.string().min(1).max(100), c.req.query("q"))) });
+});
+
+/** The same as cards, without their songs. */
+graphRoutes.get("/catalogue/playlists/search", async (c) => {
+  return c.json({ playlists: await musicGraph.searchPlaylists(valid(z.string().min(1).max(200), c.req.query("q"))) });
+});
+
+graphRoutes.get("/catalogue/playlists/:id", async (c) => {
+  return c.json({ playlist: await musicGraph.catalogPlaylist(valid(numericId, c.req.param("id"))) });
+});
+
+graphRoutes.get("/catalogue/artists/:id/playlists", async (c) => {
+  return c.json({ playlists: await musicGraph.catalogArtistPlaylists(valid(numericId, c.req.param("id"))) });
 });
 
 graphRoutes.get("/catalogue/albums/:id", async (c) => {

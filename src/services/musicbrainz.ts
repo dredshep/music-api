@@ -416,3 +416,82 @@ export async function getReleaseTracks(releaseId: string): Promise<MBTrack[]> {
     lengthMs: track.length ?? track.recording?.length ?? null,
   }));
 }
+
+// --- Releases by many artists ---
+
+type MBCredit = { name?: string; joinphrase?: string; artist?: { name?: string } };
+const creditText = (credit: MBCredit[] | undefined) =>
+  (credit ?? []).map((part) => `${part.name ?? part.artist?.name ?? ""}${part.joinphrase ?? ""}`).join("").trim();
+
+export interface MBAppearance {
+  releaseId: string;
+  groupId: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  types: string[];
+  hasFront: boolean;
+}
+
+/** Releases that are not by this artist, but have a song of theirs. */
+export async function releasesWithSongBy(artistMbid: string): Promise<MBAppearance[]> {
+  type Row = {
+    id: string; title: string; date?: string; "artist-credit"?: MBCredit[]; "cover-art-archive"?: { front?: boolean };
+    "release-group"?: { id: string; "secondary-types"?: string[]; "first-release-date"?: string };
+  };
+  const data = await rateLimitedFetch<{ releases?: Row[] }>(
+    `${getConfig().MUSICBRAINZ_URL}/release?track_artist=${artistMbid}&inc=release-groups+artist-credits&limit=100&fmt=json`
+  );
+  return (data.releases ?? []).flatMap((row) => row["release-group"] ? [{
+    releaseId: row.id,
+    groupId: row["release-group"].id,
+    title: row.title,
+    artist: creditText(row["artist-credit"]),
+    date: row["release-group"]["first-release-date"] || row.date || null,
+    types: row["release-group"]["secondary-types"] ?? [],
+    hasFront: Boolean(row["cover-art-archive"]?.front),
+  }] : []);
+}
+
+export interface MBRelease {
+  id: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  label: string | null;
+  types: string[];
+  hasFront: boolean;
+  tracks: MBTrack[];
+}
+
+/** One release with its songs, and null when there is none with this ID. */
+export async function getRelease(releaseId: string): Promise<MBRelease | null> {
+  type Track = { title: string; length?: number | null; recording?: { id: string; length?: number | null; video?: boolean }; "artist-credit"?: MBCredit[] };
+  type Row = {
+    id: string; title: string; date?: string; "artist-credit"?: MBCredit[]; "cover-art-archive"?: { front?: boolean };
+    "label-info"?: Array<{ label?: { name?: string } | null }>; "release-group"?: { "secondary-types"?: string[]; "first-release-date"?: string };
+    media?: Array<{ tracks?: Track[] }>;
+  };
+  let row: Row;
+  try {
+    row = await rateLimitedFetch<Row>(`${getConfig().MUSICBRAINZ_URL}/release/${releaseId}?inc=recordings+artist-credits+labels+release-groups&fmt=json`);
+  } catch (error) {
+    if (error instanceof AppError && error.message.endsWith("404")) return null;
+    throw error;
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    artist: creditText(row["artist-credit"]),
+    date: row["release-group"]?.["first-release-date"] || row.date || null,
+    label: row["label-info"]?.find((info) => info.label?.name && info.label.name !== "[no label]")?.label?.name ?? null,
+    types: row["release-group"]?.["secondary-types"] ?? [],
+    hasFront: Boolean(row["cover-art-archive"]?.front),
+    tracks: (row.media ?? []).flatMap((medium) => medium.tracks ?? []).filter((track) => !track.recording?.video).map((track) => ({
+      title: track.title,
+      artist: creditText(track["artist-credit"]),
+      recordingId: track.recording?.id ?? "",
+      lengthMs: track.length ?? track.recording?.length ?? null,
+    })),
+  };
+}

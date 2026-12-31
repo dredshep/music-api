@@ -147,3 +147,51 @@ describe("catalogue filter words", () => {
     }
   });
 });
+
+describe("music by many artists", () => {
+  const release = (id: string, group: string, title: string, artist: string, types: string[], front = false) => ({ id, title, date: "1990", "artist-credit": [{ name: artist }], "cover-art-archive": { front }, "release-group": { id: group, "secondary-types": types, "first-release-date": "1989-05" } });
+
+  test("an artist's compilations: one edition of each, no guest parts, pictures and the most played first", async () => {
+    answer([
+      ["track_artist=", { releases: [
+        release("r1", "g1", "Italo Disco Hits", "Various Artists", ["Compilation"]),
+        release("r2", "g1", "Italo Disco Hits", "Various Artists", ["Compilation"], true),
+        release("r3", "g2", "Best of a Friend", "A Friend", ["Compilation"], true),
+        release("r4", "g3", "In the Mix", "DJ Somebody", ["DJ-mix"], true),
+        release("r5", "g4", "No Picture", "Various Artists", ["Compilation"]),
+      ] }],
+      ["popularity/release-group", [{ release_group_mbid: "g1", total_listen_count: 5 }, { release_group_mbid: "g3", total_listen_count: 90 }, { release_group_mbid: "g4", total_listen_count: 999 }]],
+    ]);
+    const rows = await graph.artistAppearances("8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f12");
+    expect(rows.map((row) => [row.releaseMbid, row.coverUrl !== null, row.date])).toEqual([["r4", true, "1989-05"], ["r2", true, "1989-05"], ["r5", false, "1989-05"]]);
+  });
+
+  test("a release comes with its songs and who sings them", async () => {
+    answer([["/release/", {
+      ...release("r9", "g9", "Demolition", "Various Artists", ["Compilation"], true), "label-info": [{ label: { name: "Nuclear Blast" } }],
+      media: [{ tracks: [{ title: "One", length: 200000, recording: { id: "s1" }, "artist-credit": [{ name: "Kreator" }] }] }, { tracks: [{ title: "Two", recording: { id: "s2", length: 100000 }, "artist-credit": [{ name: "Sodom", joinphrase: " & " }, { name: "Tankard" }] }, { title: "Film", recording: { id: "v", video: true } }] }],
+    }]]);
+    const found = await graph.releaseWithSongs("8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f13");
+    expect(found).toMatchObject({ title: "Demolition", label: "Nuclear Blast", types: ["Compilation"] });
+    expect(found!.tracks.map((track) => [track.artist, track.name, track.durationMs])).toEqual([["Kreator", "One", 200000], ["Sodom & Tankard", "Two", 100000]]);
+  });
+
+  test("an artist without playlists is no failure, and is asked about once", async () => {
+    answer([["/artist/77/playlists", { error: { type: "DataException", message: "This artist has no playlist", code: 800 } }]]);
+    expect(await graph.catalogArtistPlaylists("77")).toEqual([]);
+    expect(await graph.catalogArtistPlaylists("77")).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a playlist with its songs, and cards without tiny ones", async () => {
+    const song = { id: 9, title: "Fallen Angel of Doom", duration: 300, artist: { id: 1, name: "Blasphemy" } };
+    answer([
+      ["/search/playlist", { data: [{ id: 1, title: " War Metal ", nb_tracks: 40, user: { name: "Ann" }, picture_medium: "https://p/1" }, { id: 2, title: "try", nb_tracks: 2 }] }],
+      ["/playlist/5", { id: 5, title: "War Metal", description: "Loud", nb_tracks: 1, fans: 12, creator: { name: "Ann" }, tracks: { data: [song] } }],
+      ["/playlist/6", { error: { code: 800, message: "no data" } }],
+    ]);
+    expect(await graph.searchPlaylists("loud metal")).toEqual([{ id: "1", title: "War Metal", by: "Ann", coverUrl: "https://p/1", trackCount: 40 }]);
+    expect(await graph.catalogPlaylist("5")).toMatchObject({ by: "Ann", fans: 12, tracks: [{ artist: "Blasphemy", durationMs: 300_000 }] });
+    expect(await graph.catalogPlaylist("6")).toBeNull();
+  });
+});
