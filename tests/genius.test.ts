@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { findLyrics, forgetRest, lyricsFromPage, pickHit, sameArtist } from "../src/services/genius";
+import { sameArtist, titlesToTry } from "../src/domain/same-song";
+import { findLyrics, forgetRest, lyricsFromPage, pickHit } from "../src/services/genius";
+import { findBestMatches } from "../src/services/lrclib";
 
 const PAGE = `<html><body><div class="Root"><div data-lyrics-container="true" class="x"><div data-exclude-from-selection="true"><button><span>2 Contributors</span></button><div><h2>Song Lyrics</h2></div></div>[Verse 1]<br/>First &quot;line&quot;<br/><a href="/1" data-x="a>b"><span>It&#x27;s <i>linked</i></span></a><br/><br/>Third</div>
 <div data-exclude-from-selection="true"><div>Advert</div></div><script>var a = "<div>";</script><div data-lyrics-container="true" class="x">[Chorus]<br>Last &amp; done</div></div><div>You might also like</div></body></html>`;
@@ -31,6 +33,14 @@ describe("the right song", () => {
     expect(pickHit([hit("Ulver", "Shadows of the Sun")], "Ulver", "Shadows")).toBeNull();
     expect(pickHit([hit("Ulver", "Shadows (Remix)")], "Ulver", "Shadows")).toBeNull();
   });
+  test("shorter titles to look for", () => {
+    expect(titlesToTry("Guten Tag (La Réclamation)")).toEqual(["Guten Tag (La Réclamation)", "Guten Tag"]);
+    expect(titlesToTry("When the Wild Wind Blows (2015 Remaster)")).toEqual(["When the Wild Wind Blows"]);
+    expect(titlesToTry("Shadows - 2011 Remaster")).toEqual(["Shadows"]);
+    expect(titlesToTry("El Bar Provoca (House Remix)")).toEqual(["El Bar Provoca (House Remix)"]);
+    expect(titlesToTry("(I Can't Get No) Satisfaction")).toEqual(["(I Can't Get No) Satisfaction"]);
+    expect(titlesToTry("Lethe")).toEqual(["Lethe"]);
+  });
   test("songs by more than one artist", () => {
     expect(sameArtist("Sega Bodega", "Sega Bodega & Vashti Bunyan")).toBe(true);
     expect(sameArtist("Sega Bodega feat. Somebody", "Sega Bodega")).toBe(true);
@@ -55,6 +65,20 @@ describe("asking Genius", () => {
     answer((address) => (address.includes("/api/search/") ? search(hit("Ulver", "Shadows")) : new Response(PAGE)));
     expect(await findLyrics("Ulver", "Shadows")).toMatchObject({ artist: "Ulver", title: "Shadows", url: "https://genius.com/song-lyrics" });
     expect(asked).toHaveLength(2);
+  });
+  test("a subtitle that Genius does not know is left out of the second search", async () => {
+    answer((address) => (!address.includes("/api/search/") ? new Response(PAGE) : address.includes("clamation") ? search() : search(hit("Wir sind Helden", "Guten Tag"))));
+    expect(await findLyrics("Wir sind Helden", "Guten Tag (La Réclamation)")).toMatchObject({ title: "Guten Tag" });
+    expect(asked).toHaveLength(3);
+  });
+  test("LRCLIB is asked again without the subtitle, and only for the same song", async () => {
+    const row = (id: number, artistName: string, trackName: string) => ({ id, artistName, trackName, albumName: "", duration: 216, instrumental: false, plainLyrics: "a", syncedLyrics: "[00:01.00]a" });
+    const lrclib = (address: string) => (address.includes("/get") ? new Response("", { status: 404 })
+      : Response.json(new URL(address).searchParams.get("track_name") === "Guten Tag" ? [row(1, "Somebody", "Guten Tag"), row(2, "Wir Sind Helden", "Guten Tag")] : []));
+    answer(lrclib);
+    const found = await findBestMatches({ artist: "Wir sind Helden", title: "Guten Tag (La Réclamation)", durationS: 216 });
+    expect(found.map((one) => one.lrclibId)).toEqual([2]);
+    expect(await findBestMatches({ artist: "Wir sind Helden", title: "Guten Tag (House Remix)" })).toEqual([]);
   });
   test("no page is opened for another song or an instrumental", async () => {
     answer(() => search(hit("Somebody", "Shadows"), hit("Ulver", "Shadows", { instrumental: true })));

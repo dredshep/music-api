@@ -1,6 +1,7 @@
 import { log } from "../middleware/logging";
 import { AppError } from "../middleware/errors";
 import { similarityScore } from "../domain/normalization";
+import { sameArtist, sameTitle, titlesToTry } from "../domain/same-song";
 
 const BASE_URL = "https://lrclib.net/api";
 const USER_AGENT = "MeepMusicAutomation/1.0";
@@ -158,6 +159,17 @@ export async function findBestMatches(params: {
     const broadResults = await search({ q: `${artist} ${title}` });
     for (const track of broadResults) {
       matches.push(trackToMatch(track, "search", artist, title, durationS));
+    }
+  }
+
+  // "Guten Tag (La Réclamation)" is there as "Guten Tag", and LRCLIB does not find it by the long name.
+  const fits = (track: { artistName: string; trackName: string }) => sameArtist(track.artistName, artist) && sameTitle(track.trackName, title);
+  if (!matches.some((match) => (match.hasSynced || match.hasPlain) && fits(match))) {
+    for (const shorter of titlesToTry(title).filter((one) => one !== title)) {
+      const known = new Set(matches.map((match) => match.lrclibId));
+      const found = (await search({ trackName: shorter, artistName: artist })).filter((track) => fits(track) && !known.has(track.id));
+      matches.push(...found.map((track) => trackToMatch(track, "search", artist, shorter, durationS)));
+      if (found.length) break;
     }
   }
 
