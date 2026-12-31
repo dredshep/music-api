@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { AppError } from "../middleware/errors";
 import { log } from "../middleware/logging";
 import { getConfig } from "../config";
+import * as genius from "../services/genius";
 import * as lrclib from "../services/lrclib";
 import * as navidrome from "../services/navidrome";
 import {
@@ -49,6 +50,21 @@ lyricsRoutes.post("/lyrics/search", async (c) => {
   return c.json({
     candidates: matches.map(serializeMatch),
     count: matches.length,
+  });
+});
+
+// --- POST /lyrics/genius: for Music Manager, so it is not in the OpenAPI document ---
+
+const geniusSchema = searchSchema.pick({ artist: true, title: true });
+
+lyricsRoutes.post("/lyrics/genius", async (c) => {
+  const parsed = geniusSchema.safeParse(await c.req.json());
+  if (!parsed.success) {
+    throw new AppError("VALIDATION_ERROR", parsed.error.issues.map((i) => i.message).join("; "), 400);
+  }
+  const found = await genius.findLyrics(parsed.data.artist, parsed.data.title);
+  return c.json({
+    lyrics: found && { artist: found.artist, title: found.title, url: found.url, plain_lyrics: found.plainLyrics },
   });
 });
 

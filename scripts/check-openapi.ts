@@ -15,6 +15,7 @@ const MANAGER_ONLY_PATHS = new Set([
   "/v1/player/scrobble",
   "/v1/player/star",
   "/v1/player/lyrics/sidecar",
+  "/v1/lyrics/genius",
   "/v1/library/songs",
   "/v1/library/albums",
   "/v1/library/albums/{id}",
