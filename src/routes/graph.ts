@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { AppError } from "../middleware/errors";
+import { copyState, wantArtists } from "../services/catalogue-round";
 import * as musicGraph from "../services/music-graph";
 import { similarTo } from "../services/tidal";
 
@@ -129,6 +130,14 @@ graphRoutes.get("/catalogue/artists/:id", async (c) => {
 graphRoutes.get("/catalogue/artists/:id/groups", async (c) => {
   return c.json({ groups: await musicGraph.catalogGroups(valid(numericId, c.req.param("id")), c.req.query("known") === "1") });
 });
+
+/** Whose pages and albums go into the lasting copy, the most important first. */
+graphRoutes.post("/catalogue/copy", async (c) => {
+  const { artists } = valid(z.object({ artists: z.array(z.object({ name: z.string().min(1).max(300), id: numericId.nullish() })).min(1).max(8000) }), await bodyOf(c));
+  wantArtists(artists);
+  return c.json(copyState());
+});
+graphRoutes.get("/catalogue/copy", (c) => c.json(copyState()));
 
 /** Who goes with an artist. Their records say which one of that name it is. */
 graphRoutes.post("/catalogue/artists/similar", async (c) => {

@@ -35,6 +35,7 @@ import { streamRoutes } from "./routes/streams";
 import { initDatabase } from "./db/database";
 import { startCleanupTimer } from "./db/cleanup";
 import { warmLibraryDiskUsageCache } from "./services/library-storage";
+import { startCatalogueRound } from "./services/catalogue-round";
 import { startReconciler } from "./services/download-reconciler";
 
 const config = loadConfig();
@@ -100,6 +101,7 @@ app.route("/manager/v1", radioLiveManagerRoutes);
 
 startCleanupTimer();
 startReconciler();
+startCatalogueRound();
 warmLibraryDiskUsageCache();
 
 console.log(JSON.stringify({ level: "info", event: "server_started", port: config.PORT, timestamp: new Date().toISOString() }));

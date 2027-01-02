@@ -14,6 +14,7 @@ import { normalizeForComparison } from "../domain/normalization";
 import { parseTitle, primaryArtist, versionTags } from "../domain/version-match";
 import { AppError } from "../middleware/errors";
 import { log } from "../middleware/logging";
+import { isHollow, keep, keptAnswer } from "./catalogue-copy";
 import { getSimilarRecordings } from "./listenbrainz";
 import { askMetaBrainz } from "./metabrainz";
 import * as musicbrainz from "./musicbrainz";
@@ -164,7 +165,46 @@ async function askListenBrainz<T>(url: string, body?: unknown): Promise<T> {
   });
 }
 
+/** So many failures after each other: Deezer is down or closed, and nobody waits for it for a while. */
+const DEEZER_FAILURES = 8;
+const DEEZER_REST_MS = 2 * 60_000;
+export const deezer = { failures: 0, restUntil: 0 };
+
+/** Deezer's answer, or else the copy of an earlier one. */
 async function askDeezer<T>(path: string): Promise<T> {
+  const earlier = () => keptAnswer<T>(path);
+  if (deezer.restUntil > Date.now()) {
+    const old = earlier();
+    if (old) return old;
+    throw new AppError("CATALOG_UNAVAILABLE", "Deezer does not answer right now", 502, true);
+  }
+  try {
+    const answer = await freshFromDeezer<T>(path);
+    // Something that became nothing: that is how a closing door looks too.
+    return (isHollow(answer) ? earlier() : null) ?? answer;
+  } catch (error) {
+    const old = earlier();
+    if (!old) throw error;
+    log("warn", "deezer_copy_used", { path: path.slice(0, 120), error: error instanceof Error ? error.message : String(error) });
+    return old;
+  }
+}
+
+/** Only what Deezer says now. It goes into the copy. */
+export async function freshFromDeezer<T>(path: string): Promise<T> {
+  try {
+    const answer = await fetchDeezer<T>(path);
+    deezer.failures = 0;
+    keep(path, answer);
+    return answer;
+  } catch (error) {
+    if (error instanceof AppError && error.code === "CATALOG_NOTHING") deezer.failures = 0;
+    else if (++deezer.failures >= DEEZER_FAILURES) { deezer.failures = 0; deezer.restUntil = Date.now() + DEEZER_REST_MS; log("warn", "deezer_resting", {}); }
+    throw error;
+  }
+}
+
+async function fetchDeezer<T>(path: string): Promise<T> {
   return deezerSlots(async () => {
     for (let attempt = 0; ; attempt++) {
       await waitForPause("deezer");
@@ -815,6 +855,18 @@ type DzArtist = { id: number; name: string; picture_medium?: string; nb_fan?: nu
 type DzAlbum = { label?: string; genres?: { data?: Array<{ id: number }> }; contributors?: DzArtist[]; id: number; title: string; cover_medium?: string; artist?: DzArtist; nb_tracks?: number; record_type?: string; release_date?: string; tracks?: { data?: DzTrack[] } };
 type DzTrack = { id: number; title: string; duration: number; explicit_lyrics?: boolean; isrc?: string; artist: DzArtist; album?: DzAlbum };
 
+// The copy finds an answer by its question, so everybody asks in the same words.
+export const albumPath = (id: string) => `/album/${id}`;
+export const artistPaths = (id: string) => ({ artist: `/artist/${id}`, top: `/artist/${id}/top?limit=30`, albums: `/artist/${id}/albums?limit=100`, related: `/artist/${id}/related?limit=18` });
+export const artistSearchPath = (name: string) => `/search/artist?q=${encodeURIComponent(primaryArtist(name))}&limit=8`;
+export type ArtistSearch = { data?: DzArtist[] };
+/** Of everybody with this name, the one with the most fans. */
+export function bestKnown(name: string, found: ArtistSearch): CatalogArtist | null {
+  const wanted = nameKey(primaryArtist(name));
+  const same = (found.data ?? []).filter((row) => nameKey(row.name) === wanted).sort((a, b) => (b.nb_fan ?? 0) - (a.nb_fan ?? 0));
+  return same[0] ? toArtist(same[0]) : null;
+}
+
 const photo = (url: string | undefined) => (url && !url.includes("/artist//") && !url.includes("/cover//") ? url : null);
 const toTrack = (row: DzTrack, album?: DzAlbum): CatalogTrack => ({
   id: String(row.id),
@@ -859,7 +911,7 @@ export async function searchCatalog(query: string): Promise<{ tracks: CatalogTra
 
 export async function catalogAlbum(id: string): Promise<(CatalogAlbum & { tracks: CatalogTrack[]; label: string | null; genres: number[]; artistIds: string[] }) | null> {
   return remember(`dz-album2:${id}`, 14 * DAY, async () => {
-    const row = await askDeezer<DzAlbum>(`/album/${id}`);
+    const row = await askDeezer<DzAlbum>(albumPath(id));
     return {
       ...toAlbum(row), tracks: (row.tracks?.data ?? []).map((track) => toTrack(track, row)),
       label: row.label?.trim() || null, genres: (row.genres?.data ?? []).map((genre) => genre.id), artistIds: (row.contributors ?? []).map((artist) => String(artist.id)),
@@ -907,12 +959,13 @@ export async function catalogGroups(id: string, known = false): Promise<CatalogG
 
 /** An artist page: photo, best-known songs and releases. */
 export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist; top: CatalogTrack[]; albums: CatalogAlbum[]; related: CatalogArtist[] }> {
+  const paths = artistPaths(id);
   return remember(`dz-artist:${id}`, 2 * DAY, async () => {
     const [artist, top, albums, related] = await Promise.all([
-      askDeezer<DzArtist>(`/artist/${id}`),
-      askDeezer<{ data?: DzTrack[] }>(`/artist/${id}/top?limit=30`).catch(() => ({ data: [] })),
-      askDeezer<{ data?: DzAlbum[] }>(`/artist/${id}/albums?limit=100`).catch(() => ({ data: [] })),
-      askDeezer<{ data?: DzArtist[] }>(`/artist/${id}/related?limit=18`).catch(() => ({ data: [] })),
+      askDeezer<DzArtist>(paths.artist),
+      askDeezer<{ data?: DzTrack[] }>(paths.top).catch(() => ({ data: [] })),
+      askDeezer<{ data?: DzAlbum[] }>(paths.albums).catch(() => ({ data: [] })),
+      askDeezer<{ data?: DzArtist[] }>(paths.related).catch(() => ({ data: [] })),
     ]);
     return {
       artist: toArtist(artist),
@@ -925,12 +978,12 @@ export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist
 
 /** Only the names of their records, which is one question instead of four. */
 export const recordTitles = (id: string) => remember(`dz-titles:${id}`, 30 * DAY, async () =>
-  ((await askDeezer<{ data?: DzAlbum[] }>(`/artist/${id}/albums?limit=300`)).data ?? []).map((row) => row.title), (titles) => titles.length === 0);
+  ((await askDeezer<{ data?: DzAlbum[] }>(artistPaths(id).albums)).data ?? []).map((row) => row.title), (titles) => titles.length === 0);
 
 /** An artist's best-known songs in the open catalogue. */
 export async function catalogTop(id: string): Promise<CatalogTrack[]> {
   return remember(`dz-top:${id}`, 14 * DAY, async () => {
-    const top = await askDeezer<{ data?: DzTrack[] }>(`/artist/${id}/top?limit=30`);
+    const top = await askDeezer<{ data?: DzTrack[] }>(artistPaths(id).top);
     return (top.data ?? []).map((row) => toTrack(row));
   }, (value) => value.length === 0);
 }
@@ -997,11 +1050,7 @@ export async function catalogPlaylist(id: string): Promise<CatalogList | null> {
 export async function findCatalogArtist(name: string): Promise<CatalogArtist | null> {
   const wanted = nameKey(primaryArtist(name));
   if (!wanted) return null;
-  return remember(`dz-find-artist:${wanted}`, 60 * DAY, async () => {
-    const data = await askDeezer<{ data?: DzArtist[] }>(`/search/artist?q=${encodeURIComponent(primaryArtist(name))}&limit=8`);
-    const same = (data.data ?? []).filter((row) => nameKey(row.name) === wanted).sort((a, b) => (b.nb_fan ?? 0) - (a.nb_fan ?? 0));
-    return same[0] ? toArtist(same[0]) : null;
-  }, (value) => value === null);
+  return remember(`dz-find-artist:${wanted}`, 60 * DAY, async () => bestKnown(name, await askDeezer<ArtistSearch>(artistSearchPath(name))), (value) => value === null);
 }
 
 /**
