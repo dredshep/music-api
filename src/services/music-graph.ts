@@ -9,6 +9,7 @@
  */
 import { getConfig } from "../config";
 import { getCache, setCache } from "../db/repositories/cache";
+import { splitByArtist, type Namesake, type NameGroup } from "../domain/namesakes";
 import { normalizeForComparison } from "../domain/normalization";
 import { parseTitle, primaryArtist, versionTags } from "../domain/version-match";
 import { AppError } from "../middleware/errors";
@@ -811,7 +812,7 @@ export interface CatalogArtist {
 }
 
 type DzArtist = { id: number; name: string; picture_medium?: string; nb_fan?: number };
-type DzAlbum = { id: number; title: string; cover_medium?: string; artist?: DzArtist; nb_tracks?: number; record_type?: string; release_date?: string; tracks?: { data?: DzTrack[] } };
+type DzAlbum = { label?: string; genres?: { data?: Array<{ id: number }> }; contributors?: DzArtist[]; id: number; title: string; cover_medium?: string; artist?: DzArtist; nb_tracks?: number; record_type?: string; release_date?: string; tracks?: { data?: DzTrack[] } };
 type DzTrack = { id: number; title: string; duration: number; explicit_lyrics?: boolean; isrc?: string; artist: DzArtist; album?: DzAlbum };
 
 const photo = (url: string | undefined) => (url && !url.includes("/artist//") && !url.includes("/cover//") ? url : null);
@@ -856,10 +857,51 @@ export async function searchCatalog(query: string): Promise<{ tracks: CatalogTra
   });
 }
 
-export async function catalogAlbum(id: string): Promise<(CatalogAlbum & { tracks: CatalogTrack[] }) | null> {
-  return remember(`dz-album:${id}`, 14 * DAY, async () => {
+export async function catalogAlbum(id: string): Promise<(CatalogAlbum & { tracks: CatalogTrack[]; label: string | null; genres: number[]; artistIds: string[] }) | null> {
+  return remember(`dz-album2:${id}`, 14 * DAY, async () => {
     const row = await askDeezer<DzAlbum>(`/album/${id}`);
-    return { ...toAlbum(row), tracks: (row.tracks?.data ?? []).map((track) => toTrack(track, row)) };
+    return {
+      ...toAlbum(row), tracks: (row.tracks?.data ?? []).map((track) => toTrack(track, row)),
+      label: row.label?.trim() || null, genres: (row.genres?.data ?? []).map((genre) => genre.id), artistIds: (row.contributors ?? []).map((artist) => String(artist.id)),
+    };
+  });
+}
+
+/** Everybody MusicBrainz knows by exactly this name, with what they made. What one artist alone made is not asked. */
+const namesakesKey = (name: string) => `namesakes:${nameKey(name)}`;
+async function namesakesOf(name: string): Promise<Namesake[]> {
+  return remember(namesakesKey(name), 45 * DAY, async () => {
+    const wanted = nameKey(name);
+    const found = await musicbrainz.searchArtist(`artist:"${name.replace(/["\\]/g, " ").trim()}"`, 100);
+    const same = found.filter((row) => nameKey(row.name) === wanted).slice(0, 40);
+    const made = same.length > 1 ? await musicbrainz.releaseGroupsOf(same.map((row) => row.id)) : [];
+    return same.map((row) => ({
+      mbid: row.id, note: row.disambiguation?.trim() || null,
+      releases: made.filter((release) => release.artistMbids.includes(row.id)).map(({ title, year }) => ({ title, year })),
+    }));
+  });
+}
+
+/** One of several artists on a page of the catalogue: the numbers of their releases, and the songs on those. */
+export interface CatalogGroup extends NameGroup { songs: string[] }
+/**
+ * Deezer puts artists who share a name on one page. This says which releases go together, the largest group first.
+ * One group or none: the page is about one artist. `known`: null instead of asking MusicBrainz, which can take seconds.
+ */
+export async function catalogGroups(id: string, known = false): Promise<CatalogGroup[] | null> {
+  const { artist, albums } = await catalogArtist(id);
+  if (albums.length < 2) return [];
+  if (known && getCache(`graph:v1:${namesakesKey(artist.name)}`) === null) return null;
+  const namesakes = await namesakesOf(artist.name);
+  if (namesakes.length < 2) return [];
+  const ids = albums.map((album) => album.id).sort();
+  return remember(`dz-groups:${id}:${Bun.hash(ids.join(","))}`, 30 * DAY, async () => {
+    const full = new Map((await Promise.all(ids.map((album) => catalogAlbum(album).catch(nothing)))).flatMap((album) => (album ? [[album.id, album] as const] : [])));
+    const groups = splitByArtist(artist.name, albums.map((album) => {
+      const more = full.get(album.id);
+      return { id: album.id, title: album.title, date: album.date, label: more?.label ?? null, genres: more?.genres ?? [], guests: (more?.artistIds ?? []).filter((other) => other !== id), songs: more?.tracks.map((track) => track.title) ?? [] };
+    }), namesakes);
+    return groups.length < 2 ? [] : groups.map((group) => ({ ...group, songs: [...new Set(group.releases.flatMap((album) => full.get(album)?.tracks.map((track) => track.title) ?? []))] }));
   });
 }
 

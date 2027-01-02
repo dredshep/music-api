@@ -124,6 +124,11 @@ graphRoutes.get("/catalogue/artists/:id", async (c) => {
   return c.json(await musicGraph.catalogArtist(valid(numericId, c.req.param("id"))));
 });
 
+/** Whose the releases on this page are, when several artists share the name. Null: not known yet, and only asked for what is known. */
+graphRoutes.get("/catalogue/artists/:id/groups", async (c) => {
+  return c.json({ groups: await musicGraph.catalogGroups(valid(numericId, c.req.param("id")), c.req.query("known") === "1") });
+});
+
 graphRoutes.get("/catalogue/artists/:id/top", async (c) => {
   return c.json({ tracks: await musicGraph.catalogTop(valid(numericId, c.req.param("id"))) });
 });

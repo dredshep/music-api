@@ -327,6 +327,21 @@ export async function getAllReleaseGroups(
   return allGroups;
 }
 
+/** What several artists made, asked in one go. */
+export async function releaseGroupsOf(artistMbids: string[]): Promise<Array<{ title: string; year: number | null; artistMbids: string[] }>> {
+  type Found = { count?: number; "release-groups"?: Array<{ title: string; "first-release-date"?: string; "artist-credit"?: Array<{ artist?: { id?: string } }> }> };
+  const config = getConfig();
+  const limit = 100;
+  const out: Array<{ title: string; year: number | null; artistMbids: string[] }> = [];
+  for (let offset = 0; offset < 5 * limit; offset += limit) {
+    const url = `${config.MUSICBRAINZ_URL}/release-group?query=${encodeURIComponent(`arid:(${artistMbids.join(" OR ")})`)}&limit=${limit}&offset=${offset}&fmt=json`;
+    const page = await rateLimitedFetch<Found>(url, `mb:rg_of:${offset}:${artistMbids.join(",")}`, config.CATALOG_CACHE_HOURS * 60 * 60 * 1000);
+    for (const row of page["release-groups"] ?? []) out.push({ title: row.title, year: Number(row["first-release-date"]?.slice(0, 4)) || null, artistMbids: (row["artist-credit"] ?? []).flatMap((credit) => credit.artist?.id ?? []) });
+    if (offset + limit >= (page.count ?? 0)) break;
+  }
+  return out;
+}
+
 function mapArtist(a: MBArtist): MBArtistResult {
   return {
     id: a.id,
