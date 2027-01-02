@@ -5,6 +5,7 @@ import { AppError } from "../middleware/errors";
 import { copyState, wantArtists } from "../services/catalogue-round";
 import * as musicGraph from "../services/music-graph";
 import { similarTo } from "../services/tidal";
+import { unhurried } from "../services/tidal-ask";
 
 export const graphRoutes = new Hono();
 
@@ -18,6 +19,10 @@ function valid<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: unknown): 
 }
 
 const bodyOf = (c: { req: { json: () => Promise<unknown> } }) => c.req.json().catch(() => ({}));
+/** More than this is for a mix, and not for a page that somebody looks at. */
+const MANY = 20;
+/** `?later=1`: the page can be read without it. */
+const inTurn = <T>(later: string | undefined, work: () => Promise<T>) => (later ? unhurried(work) : work());
 const count = (fallback: number, max: number) => z.coerce.number().int().min(1).max(max).catch(fallback);
 
 /** Names in, MusicBrainz IDs out. */
@@ -119,7 +124,7 @@ graphRoutes.get("/catalogue/artists/:id/playlists", async (c) => {
 });
 
 graphRoutes.get("/catalogue/albums/:id", async (c) => {
-  return c.json({ album: await musicGraph.catalogAlbum(valid(numericId, c.req.param("id"))) });
+  return c.json({ album: await inTurn(c.req.query("later"), () => musicGraph.catalogAlbum(valid(numericId, c.req.param("id")))) });
 });
 
 graphRoutes.get("/catalogue/artists/:id", async (c) => {
@@ -146,7 +151,7 @@ graphRoutes.post("/catalogue/artists/similar", async (c) => {
 });
 
 graphRoutes.get("/catalogue/artists/:id/top", async (c) => {
-  return c.json({ tracks: await musicGraph.catalogTop(valid(numericId, c.req.param("id"))) });
+  return c.json({ tracks: await inTurn(c.req.query("later"), () => musicGraph.catalogTop(valid(numericId, c.req.param("id")))) });
 });
 
 graphRoutes.get("/catalogue/album", async (c) => {
@@ -163,13 +168,15 @@ graphRoutes.post("/catalogue/tracks/find", async (c) => {
       duration_ms: z.number().int().positive().nullish(),
     })).min(1).max(100),
   }), await bodyOf(c));
-  const tracks = await Promise.all(items.map((item) => musicGraph.findCatalogTrack(item.artist, item.title, item.duration_ms ?? undefined).catch(() => null)));
+  const find = () => Promise.all(items.map((item) => musicGraph.findCatalogTrack(item.artist, item.title, item.duration_ms ?? undefined).catch(() => null)));
+  const tracks = await (items.length > MANY ? unhurried(find) : find());
   return c.json({ tracks });
 });
 
 graphRoutes.post("/catalogue/artists/find", async (c) => {
   const { names } = valid(z.object({ names: z.array(z.string().min(1).max(500)).min(1).max(100) }), await bodyOf(c));
-  return c.json({ artists: await Promise.all(names.map((name) => musicGraph.findCatalogArtist(name).catch(() => null))) });
+  const find = () => Promise.all(names.map((name) => musicGraph.findCatalogArtist(name).catch(() => null)));
+  return c.json({ artists: await (names.length > MANY ? unhurried(find) : find()) });
 });
 
 graphRoutes.get("/catalogue/track", async (c) => {

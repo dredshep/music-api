@@ -7,17 +7,19 @@
  * Deezer's open catalogue fills in what those two do not have: artist photos
  * and a fast search.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getConfig } from "../config";
 import { getCache, setCache } from "../db/repositories/cache";
 import { splitByArtist, type Namesake, type NameGroup } from "../domain/namesakes";
-import { normalizeForComparison } from "../domain/normalization";
+import { nameKey } from "../domain/normalization";
 import { parseTitle, primaryArtist, versionTags } from "../domain/version-match";
 import { AppError } from "../middleware/errors";
 import { log } from "../middleware/logging";
-import { isHollow, keep, keptAnswer } from "./catalogue-copy";
+import { isHollow, keep, keptAnswer, keptAt, knownAs } from "./catalogue-copy";
 import { getSimilarRecordings } from "./listenbrainz";
 import { askMetaBrainz } from "./metabrainz";
 import * as musicbrainz from "./musicbrainz";
+import { answerFor, toTidal, withNews } from "./tidal-standin";
 
 const LB = "https://api.listenbrainz.org/1";
 const LABS = "https://labs.api.listenbrainz.org";
@@ -165,41 +167,57 @@ async function askListenBrainz<T>(url: string, body?: unknown): Promise<T> {
   });
 }
 
-/** So many failures after each other: Deezer is down or closed, and nobody waits for it for a while. */
+/** So many failures after each other: Deezer is down or closed. Then it is asked only now and then, and TIDAL answers what the copy does not know. */
 const DEEZER_FAILURES = 8;
 const DEEZER_REST_MS = 2 * 60_000;
+const DEEZER_LONGEST_REST_MS = 30 * 60_000;
 export const deezer = { failures: 0, restUntil: 0 };
+export const deezerIsDown = () => deezer.failures >= DEEZER_FAILURES;
 
-/** Deezer's answer, or else the copy of an earlier one. */
+/** Deezer's answer, or the copy of an earlier one, or else what TIDAL says. */
 async function askDeezer<T>(path: string): Promise<T> {
+  const number = /^\/(?:artist|album)\/(\d+)/.exec(path)?.[1];
+  if (number && toTidal(number)) return fromTidal<T>(path, new AppError("CATALOG_NOTHING", "TIDAL has nothing there", 404));
   const earlier = () => keptAnswer<T>(path);
-  if (deezer.restUntil > Date.now()) {
-    const old = earlier();
-    if (old) return old;
-    throw new AppError("CATALOG_UNAVAILABLE", "Deezer does not answer right now", 502, true);
+  let refusal: unknown = new AppError("CATALOG_UNAVAILABLE", "Deezer does not answer right now", 502, true);
+  if (deezer.restUntil <= Date.now()) {
+    // One of them finds out whether it is back, and the others do not wait for that.
+    if (deezerIsDown()) deezer.restUntil = Date.now() + 15_000;
+    try {
+      const answer = await freshFromDeezer<T>(path);
+      // Something that became nothing: that is how a closing door looks too.
+      return (isHollow(answer) ? earlier() : null) ?? answer;
+    } catch (error) { refusal = error; }
   }
-  try {
-    const answer = await freshFromDeezer<T>(path);
-    // Something that became nothing: that is how a closing door looks too.
-    return (isHollow(answer) ? earlier() : null) ?? answer;
-  } catch (error) {
-    const old = earlier();
-    if (!old) throw error;
-    log("warn", "deezer_copy_used", { path: path.slice(0, 120), error: error instanceof Error ? error.message : String(error) });
-    return old;
-  }
+  const old = earlier();
+  if (old) { log("info", "deezer_copy_used", { path: path.slice(0, 120) }); return old; }
+  if (!deezerIsDown()) throw refusal;
+  const answer = await fromTidal<T>(path, refusal);
+  const load = loading.getStore();
+  if (load) load.standIn = true;
+  return answer;
+}
+
+async function fromTidal<T>(path: string, otherwise: unknown): Promise<T> {
+  const answer = (await answerFor(path, knownAs)) as T | null;
+  if (answer === null) throw otherwise;
+  return answer;
 }
 
 /** Only what Deezer says now. It goes into the copy. */
 export async function freshFromDeezer<T>(path: string): Promise<T> {
   try {
     const answer = await fetchDeezer<T>(path);
-    deezer.failures = 0;
+    Object.assign(deezer, { failures: 0, restUntil: 0 });
     keep(path, answer);
     return answer;
   } catch (error) {
     if (error instanceof AppError && error.code === "CATALOG_NOTHING") deezer.failures = 0;
-    else if (++deezer.failures >= DEEZER_FAILURES) { deezer.failures = 0; deezer.restUntil = Date.now() + DEEZER_REST_MS; log("warn", "deezer_resting", {}); }
+    else if (++deezer.failures >= DEEZER_FAILURES) {
+      // Questions that were on their way together count as one more try.
+      if (deezer.failures === DEEZER_FAILURES) log("warn", "deezer_resting", {});
+      deezer.restUntil = Date.now() + Math.min(DEEZER_LONGEST_REST_MS, DEEZER_REST_MS * 2 ** Math.floor((deezer.failures - DEEZER_FAILURES) / 5));
+    }
     throw error;
   }
 }
@@ -211,7 +229,7 @@ async function fetchDeezer<T>(path: string): Promise<T> {
       const res = await fetch(`${DEEZER}${path}`, {
         headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
         signal: AbortSignal.timeout(12_000),
-      });
+      }).catch((error: unknown) => { throw new AppError("CATALOG_UNAVAILABLE", `Deezer cannot be reached: ${error instanceof Error ? error.message : String(error)}`, 502, true); });
       const data = (await res.json().catch(() => null)) as (T & { error?: { code?: number; message?: string } }) | null;
       // Deezer reports "too many requests" inside a normal answer.
       if (data?.error?.code === 4 && attempt < 3) {
@@ -229,6 +247,9 @@ async function fetchDeezer<T>(path: string): Promise<T> {
 }
 
 const inflight = new Map<string, Promise<unknown>>();
+/** Whether TIDAL had a part in an answer. Deezer's own is better for the app's memory, so that one is asked for again soon. */
+const loading = new AsyncLocalStorage<{ standIn: boolean }>();
+const STAND_IN_MS = 3 * DAY;
 
 /** Remember an answer, and let simultaneous questions share one request. */
 export async function remember<T>(key: string, ttlMs: number, load: () => Promise<T>, isEmpty?: (value: T) => boolean): Promise<T> {
@@ -238,10 +259,11 @@ export async function remember<T>(key: string, ttlMs: number, load: () => Promis
   if (cached !== null) return typeof cached === "object" && "nothing" in (cached as object) ? null as T : cached as T;
   const running = inflight.get(cacheKey) as Promise<T> | undefined;
   if (running) return running;
-  const promise = load()
+  const source = { standIn: false };
+  const promise = loading.run(source, load)
     .then((value) => {
       // "Nothing found" is worth asking again soon.
-      setCache(cacheKey, value === null ? { nothing: true } : value, isEmpty?.(value) ? Math.min(ttlMs, 2 * DAY) : ttlMs);
+      setCache(cacheKey, value === null ? { nothing: true } : value, Math.min(ttlMs, source.standIn ? STAND_IN_MS : ttlMs, isEmpty?.(value) ? 2 * DAY : ttlMs));
       return value;
     })
     .finally(() => inflight.delete(cacheKey));
@@ -255,7 +277,7 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-export const nameKey = (value: string) => normalizeForComparison(value).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export { nameKey };
 export const coverFromArchive = (caaId: number | null | undefined, releaseMbid: string | null | undefined) =>
   caaId && releaseMbid ? `https://coverartarchive.org/release/${releaseMbid}/${caaId}-250.jpg` : null;
 
@@ -947,8 +969,10 @@ export async function catalogGroups(id: string, known = false): Promise<CatalogG
   const namesakes = await namesakesOf(artist.name);
   if (namesakes.length < 2) return [];
   const ids = albums.map((album) => album.id).sort();
+  // TIDAL answers too slowly to go through everything they made. The titles have to do then.
+  const atHand = (album: string) => !toTidal(album) && (!deezerIsDown() || keptAt(albumPath(album)) > 0);
   return remember(`dz-groups:${id}:${Bun.hash(ids.join(","))}`, 30 * DAY, async () => {
-    const full = new Map((await Promise.all(ids.map((album) => catalogAlbum(album).catch(nothing)))).flatMap((album) => (album ? [[album.id, album] as const] : [])));
+    const full = new Map((await Promise.all(ids.filter(atHand).map((album) => catalogAlbum(album).catch(nothing)))).flatMap((album) => (album ? [[album.id, album] as const] : [])));
     const groups = splitByArtist(artist.name, albums.map((album) => {
       const more = full.get(album.id);
       return { id: album.id, title: album.title, date: album.date, label: more?.label ?? null, genres: more?.genres ?? [], guests: (more?.artistIds ?? []).filter((other) => other !== id), songs: more?.tracks.map((track) => track.title) ?? [] };
@@ -967,10 +991,12 @@ export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist
       askDeezer<{ data?: DzAlbum[] }>(paths.albums).catch(() => ({ data: [] })),
       askDeezer<{ data?: DzArtist[] }>(paths.related).catch(() => ({ data: [] })),
     ]);
+    // Without Deezer the copy stands still, and TIDAL knows what came out since.
+    const records: DzAlbum[] = deezerIsDown() && !toTidal(id) ? await withNews(artist.name, albums.data ?? [], keptAt(paths.albums)).catch(() => albums.data ?? []) : albums.data ?? [];
     return {
       artist: toArtist(artist),
       top: (top.data ?? []).map((row) => toTrack(row)),
-      albums: (albums.data ?? []).map((row) => toAlbum(row, artist)),
+      albums: records.map((row) => toAlbum(row, artist)),
       related: (related.data ?? []).map(toArtist),
     };
   });

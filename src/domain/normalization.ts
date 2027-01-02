@@ -214,3 +214,6 @@ function levenshteinDistance(a: string, b: string): number {
 
   return dp[m]![n]!;
 }
+
+/** A name or a title as it is compared: words only. */
+export const nameKey = (value: string) => normalizeForComparison(value).replace(/[^\p{L}\p{N}]+/gu, " ").trim();

@@ -6,7 +6,7 @@
 import { AppError } from "../middleware/errors";
 import { log } from "../middleware/logging";
 import { copyDb, isHollow, keptAnswer, keptAt } from "./catalogue-copy";
-import { albumPath, artistPaths, artistSearchPath, bestKnown, deezer, freshFromDeezer, nameKey, type ArtistSearch } from "./music-graph";
+import { albumPath, artistPaths, artistSearchPath, bestKnown, deezer, deezerIsDown, freshFromDeezer, nameKey, type ArtistSearch } from "./music-graph";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** Pages change when there is new music. Albums do not. */
@@ -32,13 +32,14 @@ export function wantArtists(artists: Wanted[]): number {
   return count;
 }
 
-export type CopyState = { artists: number; artistsDone: number; albums: number; albumsLeft: number; savedAt: number | null };
+export type CopyState = { artists: number; artistsDone: number; albums: number; albumsLeft: number; savedAt: number | null; /** Deezer does not answer, and the copy and TIDAL stand in. */ down: boolean };
 export function copyState(): CopyState {
   const one = (sql: string) => copyDb().query<{ n: number | null }, []>(sql).get()?.n ?? 0;
   return {
     artists: one("SELECT COUNT(*) n FROM artists_wanted"), artistsDone: one("SELECT COUNT(*) n FROM artists_wanted WHERE done_at>0"),
     albums: one("SELECT COUNT(*) n FROM answers WHERE path LIKE '/album/%'"), albumsLeft: one("SELECT COUNT(*) n FROM albums_wanted WHERE tries<" + TRIES),
     savedAt: one("SELECT MAX(saved_at) n FROM answers") || null,
+    down: deezerIsDown(),
   };
 }
 
