@@ -191,7 +191,7 @@ async function askDeezer<T>(path: string): Promise<T> {
 const inflight = new Map<string, Promise<unknown>>();
 
 /** Remember an answer, and let simultaneous questions share one request. */
-async function remember<T>(key: string, ttlMs: number, load: () => Promise<T>, isEmpty?: (value: T) => boolean): Promise<T> {
+export async function remember<T>(key: string, ttlMs: number, load: () => Promise<T>, isEmpty?: (value: T) => boolean): Promise<T> {
   const cacheKey = `graph:v1:${key}`;
   const cached = getCache<T | { nothing: true }>(cacheKey);
   // A plain null would read as "not asked yet", and be asked again every time.
@@ -215,7 +215,7 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-const nameKey = (value: string) => normalizeForComparison(value).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export const nameKey = (value: string) => normalizeForComparison(value).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 export const coverFromArchive = (caaId: number | null | undefined, releaseMbid: string | null | undefined) =>
   caaId && releaseMbid ? `https://coverartarchive.org/release/${releaseMbid}/${caaId}-250.jpg` : null;
 
@@ -922,6 +922,10 @@ export async function catalogArtist(id: string): Promise<{ artist: CatalogArtist
     };
   });
 }
+
+/** Only the names of their records, which is one question instead of four. */
+export const recordTitles = (id: string) => remember(`dz-titles:${id}`, 30 * DAY, async () =>
+  ((await askDeezer<{ data?: DzAlbum[] }>(`/artist/${id}/albums?limit=300`)).data ?? []).map((row) => row.title), (titles) => titles.length === 0);
 
 /** An artist's best-known songs in the open catalogue. */
 export async function catalogTop(id: string): Promise<CatalogTrack[]> {

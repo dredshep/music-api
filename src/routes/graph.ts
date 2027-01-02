@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { AppError } from "../middleware/errors";
 import * as musicGraph from "../services/music-graph";
+import { similarTo } from "../services/tidal";
 
 export const graphRoutes = new Hono();
 
@@ -127,6 +128,12 @@ graphRoutes.get("/catalogue/artists/:id", async (c) => {
 /** Whose the releases on this page are, when several artists share the name. Null: not known yet, and only asked for what is known. */
 graphRoutes.get("/catalogue/artists/:id/groups", async (c) => {
   return c.json({ groups: await musicGraph.catalogGroups(valid(numericId, c.req.param("id")), c.req.query("known") === "1") });
+});
+
+/** Who goes with an artist. Their records say which one of that name it is. */
+graphRoutes.post("/catalogue/artists/similar", async (c) => {
+  const { name, titles } = valid(z.object({ name: z.string().min(1).max(500), titles: z.array(z.string().max(500)).min(1).max(600) }), await bodyOf(c));
+  return c.json({ names: await similarTo(name, titles) });
 });
 
 graphRoutes.get("/catalogue/artists/:id/top", async (c) => {

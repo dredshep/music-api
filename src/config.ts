@@ -50,6 +50,10 @@ const configSchema = z.object({
   LISTENBRAINZ_USERNAME: z.string().default(""),
   LISTENBRAINZ_TOKEN: z.string().default(""),
 
+  /** Keys of a free app on developer.tidal.com. Empty: similar artists come from the other sources only. */
+  TIDAL_CLIENT_ID: z.string().default(""),
+  TIDAL_CLIENT_SECRET: z.string().default(""),
+
   RECOMMENDATION_SEEDS_PER_WINDOW: z.coerce.number().default(25),
   RECOMMENDATION_MAX_SEEDS: z.coerce.number().default(60),
   RECOMMENDATION_SIMILAR_PER_SEED: z.coerce.number().default(20),
